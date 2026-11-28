@@ -101,4 +101,24 @@ describe('Sécurité & Intégrité des migrations SQL', () => {
     expect(m3).toContain("'homework-submissions', 'homework-submissions', false");
     expect(m3).toContain("'announcement-images', 'announcement-images', false");
   });
+
+  test('EAS Update est configuré de façon sécurisée pour Android et iOS', () => {
+    const mobileRoot = path.resolve(__dirname, '..');
+    const appJson = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'app.json'), 'utf8'));
+    const easJson = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'eas.json'), 'utf8'));
+    const updateCard = fs.readFileSync(
+      path.join(mobileRoot, 'src/components/AppUpdateCard.tsx'),
+      'utf8'
+    );
+
+    expect(appJson.expo.updates?.url).toMatch(/^https:\/\/u\.expo\.dev\//);
+    expect(appJson.expo.runtimeVersion).toEqual({ policy: 'appVersion' });
+    expect(easJson.build.preview.android.buildType).toBe('apk');
+    expect(easJson.build.production.channel).toBe('production');
+
+    expect(updateCard).toContain('Update App');
+    expect(updateCard).toContain('Update Now');
+    expect(updateCard).toContain('Your app is up to date');
+    expect(updateCard).not.toContain('EXPO_TOKEN');
+  });
 });

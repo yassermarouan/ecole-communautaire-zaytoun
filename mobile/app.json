@@ -51,6 +51,12 @@
         "projectId": "d5889b49-4def-482e-a87e-97ddda15a4d3"
       }
     },
-    "owner": "yassirmrn"
+    "owner": "yassirmrn",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/d5889b49-4def-482e-a87e-97ddda15a4d3"
+    }
   }
 }

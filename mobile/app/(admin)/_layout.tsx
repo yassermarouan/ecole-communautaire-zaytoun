@@ -58,8 +58,8 @@ export default function AdminLayout() {
       <Drawer.Screen
         name="account"
         options={{
-          title: 'Mon profil',
-          drawerIcon: renderDrawerIcon('person-circle-outline'),
+          title: 'Paramètres & Profil',
+          drawerIcon: renderDrawerIcon('settings-outline'),
         }}
       />
     </Drawer>

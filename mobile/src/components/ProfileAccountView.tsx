@@ -30,12 +30,14 @@ interface ProfileAccountViewProps {
   childrenStudents?: Student[];
   onSaveMassarCode?: (studentId: string, code: string) => Promise<void>;
   massarUrl?: string;
+  extraSection?: React.ReactNode;
 }
 
 export function ProfileAccountView({
   childrenStudents,
   onSaveMassarCode,
   massarUrl = 'https://massarservice.men.gov.ma/moutamadris/Account',
+  extraSection,
 }: ProfileAccountViewProps) {
   const { profile, refreshProfile, signOut } = useAuth();
   const router = useRouter();
@@ -197,6 +199,8 @@ export function ProfileAccountView({
           />
         </Card>
       ) : null}
+
+      {extraSection}
 
       <Card style={{ gap: Spacing.md }}>
         <Text style={Typography.subtitle}>Sécurité du compte</Text>
