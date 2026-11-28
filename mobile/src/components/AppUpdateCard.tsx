@@ -13,6 +13,18 @@ type UpdateStatus =
   | { kind: 'dev-unsupported' }
   | { kind: 'error'; message: string };
 
+function formatUpdateError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : '';
+  if (
+    /UnknownHostException|Unable to resolve host|Network request failed|Failed to connect|SocketTimeoutException/i.test(
+      raw
+    )
+  ) {
+    return "Impossible de joindre le serveur de mise à jour (u.expo.dev). Vérifiez votre connexion Internet/DNS sur le téléphone ou désactivez un VPN/DNS privé, puis réessayez.";
+  }
+  return raw || fallback;
+}
+
 /** Administrator application-update controls using Expo EAS Update (Android & iOS). */
 export function AppUpdateCard() {
   const [checking, setChecking] = useState(false);
@@ -52,8 +64,7 @@ export function AppUpdateCard() {
         setStatus({ kind: 'up-to-date' });
       }
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Impossible de vérifier les mises à jour.';
+      const msg = formatUpdateError(err, 'Impossible de vérifier les mises à jour.');
       setStatus({ kind: 'error', message: msg });
       Alert.alert('Erreur de mise à jour', msg);
     } finally {
@@ -73,8 +84,7 @@ export function AppUpdateCard() {
       setConfirmVisible(false);
       setStatus({ kind: 'up-to-date' });
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Échec du téléchargement de la mise à jour.';
+      const msg = formatUpdateError(err, 'Échec du téléchargement de la mise à jour.');
       setStatus({ kind: 'error', message: msg });
       Alert.alert('Erreur de mise à jour', msg);
     } finally {
