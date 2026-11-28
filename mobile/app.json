@@ -1,0 +1,56 @@
+{
+  "expo": {
+    "name": "École Zaytoun",
+    "slug": "ecole-communautaire-zaytoun",
+    "version": "1.0.0",
+    "scheme": "zaytoun",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "ma.ecolezaytoun.app",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "L'application utilise la galerie pour joindre des photos aux devoirs ou aux annonces.",
+        "NSCameraUsageDescription": "L'application peut utiliser l'appareil photo pour photographier un devoir."
+      }
+    },
+    "android": {
+      "package": "ma.ecolezaytoun.app",
+      "softwareKeyboardLayoutMode": "resize",
+      "adaptiveIcon": {
+        "backgroundColor": "#1E6B43",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-notifications",
+      "expo-document-picker",
+      "expo-image-picker",
+      "expo-font"
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "d5889b49-4def-482e-a87e-97ddda15a4d3"
+      }
+    },
+    "owner": "yassirmrn"
+  }
+}
