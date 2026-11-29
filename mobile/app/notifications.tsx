@@ -7,14 +7,23 @@ import { useNotifications } from '../src/lib/notifications';
 import { useAuth } from '../src/lib/auth';
 import { formatDateTimeFr } from '../src/lib/format';
 import { Colors, Radius, Spacing, Typography } from '../src/lib/theme';
-import { Card, EmptyState } from '../src/components/UI';
+import { Card, EmptyState, PaginatedFooter } from '../src/components/UI';
 import { AppNotification } from '../src/types/database';
 
 export default function NotificationsScreen() {
   const router = useRouter();
   const { profile } = useAuth();
-  const { notifications, unreadCount, markAsRead, markAllAsRead, refresh, loading } =
-    useNotifications();
+  const {
+    notifications,
+    unreadCount,
+    markAsRead,
+    markAllAsRead,
+    refresh,
+    loadMore,
+    loading,
+    loadingMore,
+    hasMore,
+  } = useNotifications();
 
   const handleOpenNotification = async (item: AppNotification) => {
     if (!item.is_read) {
@@ -64,7 +73,12 @@ export default function NotificationsScreen() {
         keyExtractor={(item) => item.id}
         refreshing={loading}
         onRefresh={refresh}
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.4}
         contentContainerStyle={styles.list}
+        ListFooterComponent={
+          <PaginatedFooter loadingMore={loadingMore} hasMore={hasMore} itemCount={notifications.length} />
+        }
         ListEmptyComponent={
           <EmptyState
             icon="notifications-off-outline"

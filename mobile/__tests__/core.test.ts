@@ -1,6 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  clearAppCache,
+  dedupFetch,
+  getCached,
+  invalidateCachePrefix,
+  setCached,
+} from '../src/lib/cache';
+import {
   ATTENDANCE_STATUS_LABELS,
   DAY_OF_WEEK_LABELS,
   EVENT_TYPE_LABELS,
@@ -120,5 +127,46 @@ describe('Sécurité & Intégrité des migrations SQL', () => {
     expect(updateCard).toContain('Update Now');
     expect(updateCard).toContain('Your app is up to date');
     expect(updateCard).not.toContain('EXPO_TOKEN');
+  });
+});
+
+describe('Cache et déduplication des requêtes', () => {
+  beforeEach(() => {
+    clearAppCache();
+  });
+
+  test('dedupFetch partage une seule promesse pour les requêtes simultanées', async () => {
+    let calls = 0;
+    const fetcher = async () => {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return { ok: true };
+    };
+
+    const [a, b, c] = await Promise.all([
+      dedupFetch('test:key', fetcher),
+      dedupFetch('test:key', fetcher),
+      dedupFetch('test:key', fetcher),
+    ]);
+
+    expect(calls).toBe(1);
+    expect(a).toEqual({ ok: true });
+    expect(b).toEqual({ ok: true });
+    expect(c).toEqual({ ok: true });
+
+    await dedupFetch('test:key', fetcher);
+    expect(calls).toBe(2);
+  });
+
+  test('invalidateCachePrefix supprime uniquement les clés correspondantes', () => {
+    setCached('admin:classes', [1, 2]);
+    setCached('admin:subjects', [3]);
+    setCached('shared:school_info', { id: 1 });
+
+    invalidateCachePrefix('admin:');
+
+    expect(getCached('admin:classes')).toBeUndefined();
+    expect(getCached('admin:subjects')).toBeUndefined();
+    expect(getCached('shared:school_info')).toEqual({ id: 1 });
   });
 });

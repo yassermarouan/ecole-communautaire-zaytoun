@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { sharedService } from '../../src/services/sharedService';
@@ -28,43 +28,46 @@ export default function TeacherMessagesScreen() {
   useAsyncLoad(loadData);
 
   return (
-    <ScrollView
+    <FlatList
       style={styles.container}
       contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} colors={[Colors.primary]} />}
-    >
-      <Text style={Typography.title}>Messagerie — Parents & Administration</Text>
-      <Text style={Typography.caption}>
-        Échangez uniquement avec les parents des élèves de vos classes et l’administration
-      </Text>
-
-      {contacts.length === 0 ? (
+      data={contacts}
+      keyExtractor={(item) => item.id}
+      refreshing={loading}
+      onRefresh={() => void loadData()}
+      ListHeaderComponent={
+        <View style={{ gap: 4 }}>
+          <Text style={Typography.title}>Messagerie — Parents & Administration</Text>
+          <Text style={Typography.caption}>
+            Échangez uniquement avec les parents des élèves de vos classes et l’administration
+          </Text>
+        </View>
+      }
+      ListEmptyComponent={
         <Card>
           <EmptyState icon="chatbubbles-outline" title="Aucun contact disponible" />
         </Card>
-      ) : (
-        contacts.map((c) => (
-          <Card
-            key={c.id}
-            onPress={() => router.push({ pathname: '/chat/[userId]', params: { userId: c.id, name: c.full_name } })}
-          >
-            <View style={styles.rowBetween}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.title}>{c.full_name}</Text>
-                <Text style={Typography.caption}>
-                  {ROLE_LABELS[c.role]} • {c.subtitle}
-                </Text>
-              </View>
-              {c.unread_count > 0 ? (
-                <StatusBadge label={`${c.unread_count} nouveau(x)`} tone="warning" />
-              ) : (
-                <Ionicons name="chatbubble-outline" size={20} color={Colors.primary} />
-              )}
+      }
+      renderItem={({ item: c }) => (
+        <Card
+          onPress={() => router.push({ pathname: '/chat/[userId]', params: { userId: c.id, name: c.full_name } })}
+        >
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.title}>{c.full_name}</Text>
+              <Text style={Typography.caption}>
+                {ROLE_LABELS[c.role]} • {c.subtitle}
+              </Text>
             </View>
-          </Card>
-        ))
+            {c.unread_count > 0 ? (
+              <StatusBadge label={`${c.unread_count} nouveau(x)`} tone="warning" />
+            ) : (
+              <Ionicons name="chatbubble-outline" size={20} color={Colors.primary} />
+            )}
+          </View>
+        </Card>
       )}
-    </ScrollView>
+    />
   );
 }
 

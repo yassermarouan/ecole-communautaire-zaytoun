@@ -1,16 +1,16 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
-  RefreshControl,
-  ScrollView,
+  FlatList,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { useAuth } from '../../src/lib/auth';
-import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
-import { teacherService } from '../../src/services/teacherService';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
+import { TeacherLessonListItem, teacherService } from '../../src/services/teacherService';
 import {
   PickedFile,
   openOrDownloadPrivateFile,
@@ -24,6 +24,8 @@ import {
   Card,
   EmptyState,
   FormField,
+  LoadingScreen,
+  PaginatedFooter,
   PrimaryButton,
   SelectField,
   StatusBadge,
@@ -34,11 +36,11 @@ export default function TeacherLessonsScreen() {
   const { profile } = useAuth();
   const [teacher, setTeacher] = useState<Teacher | null>(null);
   const [assignments, setAssignments] = useState<TeacherAssignment[]>([]);
-  const [lessons, setLessons] = useState<Lesson[]>([]);
-  const [loading, setLoading] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Lesson | null>(null);
+  const [previewLesson, setPreviewLesson] = useState<Lesson | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [assignmentId, setAssignmentId] = useState('');
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<LessonCategory>('lecon');
@@ -50,39 +52,77 @@ export default function TeacherLessonsScreen() {
 
   const profileId = profile?.id;
 
-  const loadData = useCallback(async () => {
+  useEffect(() => {
     if (!profileId) return;
-    setLoading(true);
+    let active = true;
+    teacherService
+      .getMyTeacherRecord(profileId)
+      .then(async (t) => {
+        if (!active) return;
+        setTeacher(t);
+        const ass = await teacherService.getMyAssignments(t.id);
+        if (active) setAssignments(ass);
+      })
+      .catch((err) => {
+        if (active) Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [profileId]);
+
+  const teacherId = teacher?.id;
+
+  const {
+    items: lessons,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    refresh,
+    loadMore,
+  } = usePaginatedList<TeacherLessonListItem>({
+    pageSize: 15,
+    enabled: Boolean(teacherId),
+    deps: [teacherId],
+    fetcher: useCallback(
+      ({ offset, limit }) =>
+        teacherId ? teacherService.getMyLessonsPage(teacherId, { offset, limit }) : Promise.resolve({ items: [], hasMore: false }),
+      [teacherId]
+    ),
+  });
+
+  const openLessonPreview = async (lesson: TeacherLessonListItem) => {
+    setPreviewLesson(lesson);
+    setDetailLoading(true);
     try {
-      const t = await teacherService.getMyTeacherRecord(profileId);
-      setTeacher(t);
-      const [ass, les] = await Promise.all([
-        teacherService.getMyAssignments(t.id),
-        teacherService.getMyLessons(t.id),
-      ]);
-      setAssignments(ass);
-      setLessons(les);
+      const full = await teacherService.getLessonDetail(lesson.id);
+      setPreviewLesson(full);
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
     } finally {
-      setLoading(false);
+      setDetailLoading(false);
     }
-  }, [profileId]);
+  };
 
-  useAsyncLoad(loadData);
-
-  const openForm = (lesson?: Lesson) => {
+  const openForm = async (lesson?: TeacherLessonListItem) => {
     if (lesson) {
-      setEditing(lesson);
-      setTitle(lesson.title);
-      setCategory(lesson.category);
-      setDescription(lesson.description ?? '');
-      setContent(lesson.content ?? '');
-      setExercises(lesson.exercises ?? '');
-      const match = assignments.find(
-        (a) => a.class_id === lesson.class_id && a.subject_id === lesson.subject_id
-      );
-      setAssignmentId(match?.id ?? '');
+      try {
+        const full = await teacherService.getLessonDetail(lesson.id);
+        setEditing(full);
+        setTitle(full.title);
+        setCategory(full.category);
+        setDescription(full.description ?? '');
+        setContent(full.content ?? '');
+        setExercises(full.exercises ?? '');
+        const match = assignments.find(
+          (a) => a.class_id === full.class_id && a.subject_id === full.subject_id
+        );
+        setAssignmentId(match?.id ?? '');
+      } catch (err) {
+        Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+        return;
+      }
     } else {
       setEditing(null);
       setTitle('');
@@ -129,7 +169,7 @@ export default function TeacherLessonsScreen() {
       }
 
       setModalOpen(false);
-      await loadData();
+      await refresh();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Sauvegarde impossible.');
     } finally {
@@ -137,28 +177,42 @@ export default function TeacherLessonsScreen() {
     }
   };
 
+  if (loading && lessons.length === 0) {
+    return <LoadingScreen message="Chargement des leçons..." />;
+  }
+
   return (
     <View style={styles.container}>
-      <ScrollView
+      <FlatList
+        data={lessons}
+        keyExtractor={(item) => item.id}
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} colors={[Colors.primary]} />}
-      >
-        <PrimaryButton
-          title="Publier une leçon ou ressource"
-          icon="book-outline"
-          onPress={() => openForm()}
-          disabled={assignments.length === 0}
-        />
-
-        {lessons.length === 0 ? (
+        refreshing={refreshing}
+        onRefresh={refresh}
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.4}
+        ListHeaderComponent={
+          <PrimaryButton
+            title="Publier une leçon ou ressource"
+            icon="book-outline"
+            onPress={() => void openForm()}
+            disabled={assignments.length === 0}
+          />
+        }
+        ListEmptyComponent={
           <EmptyState
             icon="book-outline"
             title="Aucune leçon publiée"
             description="Partagez des leçons, fiches PDF, exercices de révision et préparations d'évaluations."
           />
-        ) : (
-          lessons.map((l) => (
-            <Card key={l.id} style={styles.card}>
+        }
+        ListFooterComponent={
+          <PaginatedFooter loadingMore={loadingMore} hasMore={hasMore} itemCount={lessons.length} />
+        }
+        renderItem={({ item: l }) => {
+          const count = l.materialsCount ?? l.learning_materials?.length ?? 0;
+          return (
+            <Card style={styles.card} onPress={() => void openLessonPreview(l)}>
               <View style={styles.rowBetween}>
                 <Text style={[styles.title, { flex: 1 }]}>{l.title}</Text>
                 <StatusBadge label={LESSON_CATEGORY_LABELS[l.category]} tone="info" />
@@ -166,26 +220,66 @@ export default function TeacherLessonsScreen() {
               <Text style={Typography.caption}>
                 {l.subjects?.name} • {l.classes?.name} • {formatDateFr(l.created_at)}
               </Text>
-              {l.description ? <Text style={Typography.body}>{l.description}</Text> : null}
-              {l.learning_materials && l.learning_materials.length > 0 ? (
-                <View style={{ gap: 4 }}>
-                  {l.learning_materials.map((m) => (
-                    <TouchableOpacity
-                      key={m.id}
-                      onPress={() => openOrDownloadPrivateFile('lesson-materials', m.file_path, m.file_name)}
-                    >
-                      <Text style={styles.attachLink}>📎 {m.file_name}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
+              {l.description ? (
+                <Text style={Typography.body} numberOfLines={2}>
+                  {l.description}
+                </Text>
               ) : null}
-              <TouchableOpacity style={[styles.chip, { alignSelf: 'flex-start' }]} onPress={() => openForm(l)}>
-                <Text style={styles.chipText}>Modifier</Text>
-              </TouchableOpacity>
+              {count > 0 ? (
+                <Text style={styles.attachLink}>📎 {count} fichier(s) joint(s)</Text>
+              ) : null}
+              <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
+                <TouchableOpacity style={styles.chip} onPress={() => void openLessonPreview(l)}>
+                  <Text style={styles.chipText}>Voir / Fichiers</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.chip} onPress={() => void openForm(l)}>
+                  <Text style={styles.chipText}>Modifier</Text>
+                </TouchableOpacity>
+              </View>
             </Card>
-          ))
-        )}
-      </ScrollView>
+          );
+        }}
+      />
+
+      <AppModal
+        visible={Boolean(previewLesson)}
+        onClose={() => setPreviewLesson(null)}
+        title={previewLesson?.title ?? 'Leçon'}
+      >
+        {previewLesson ? (
+          <>
+            <Text style={Typography.caption}>
+              {previewLesson.subjects?.name} • {previewLesson.classes?.name} • {LESSON_CATEGORY_LABELS[previewLesson.category]}
+            </Text>
+            {previewLesson.description ? <Text style={Typography.body}>{previewLesson.description}</Text> : null}
+            {detailLoading ? (
+              <ActivityIndicator size="small" color={Colors.primary} style={{ marginVertical: Spacing.sm }} />
+            ) : null}
+            {previewLesson.content ? (
+              <>
+                <Text style={Typography.subtitle}>Contenu de la leçon</Text>
+                <Text style={Typography.body}>{previewLesson.content}</Text>
+              </>
+            ) : null}
+            {previewLesson.exercises ? (
+              <>
+                <Text style={Typography.subtitle}>Exercices à la maison</Text>
+                <Text style={Typography.body}>{previewLesson.exercises}</Text>
+              </>
+            ) : null}
+            {previewLesson.learning_materials?.map((m) => (
+              <PrimaryButton
+                key={m.id}
+                title={`Ouvrir : ${m.file_name}`}
+                variant="secondary"
+                icon="download-outline"
+                onPress={() => openOrDownloadPrivateFile('lesson-materials', m.file_path, m.file_name)}
+              />
+            ))}
+            <PrimaryButton title="Fermer" onPress={() => setPreviewLesson(null)} />
+          </>
+        ) : null}
+      </AppModal>
 
       <AppModal
         visible={modalOpen}

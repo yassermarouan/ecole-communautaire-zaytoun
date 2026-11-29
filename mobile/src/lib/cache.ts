@@ -4,6 +4,7 @@ interface CacheEntry<T> {
 }
 
 const store = new Map<string, CacheEntry<unknown>>();
+const inflight = new Map<string, Promise<unknown>>();
 
 export const CACHE_KEYS = {
   publishedNews: 'shared:published_news',
@@ -11,7 +12,18 @@ export const CACHE_KEYS = {
   schoolEvents: 'shared:school_events',
   schoolInfo: 'shared:school_info',
   chatContacts: 'shared:chat_contacts',
+  adminLevels: 'admin:levels',
+  adminClasses: 'admin:classes',
+  adminSubjects: 'admin:subjects',
+  adminTeachers: 'admin:teachers',
+  adminClassCounts: 'admin:class_counts',
+  adminDashboardStats: 'admin:dashboard_stats',
+  teacherRecord: (profileId: string) => `teacher:record:${profileId}`,
+  teacherAssignments: (teacherId: string) => `teacher:assignments:${teacherId}`,
+  teacherDashboardSummary: (teacherId: string) => `teacher:dashboard:${teacherId}`,
   parentChildren: (parentId: string) => `parent:children:${parentId}`,
+  parentDashboardSummary: (classId: string, studentId: string) => `parent:dashboard:${classId}:${studentId}`,
+  parentProgressSummary: (studentId: string) => `parent:progress_summary:${studentId}`,
   childHomework: (classId: string, studentId: string) => `parent:hw:${classId}:${studentId}`,
   childLessons: (classId: string) => `parent:lessons:${classId}`,
   childGrades: (studentId: string) => `parent:grades:${studentId}`,
@@ -35,10 +47,35 @@ export function setCached<T>(key: string, data: T): T {
   return data;
 }
 
+/**
+ * Deduplicates concurrent in-flight calls sharing the same key.
+ */
+export function dedupFetch<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
+  const existing = inflight.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+
+  const promise = fetcher().finally(() => {
+    if (inflight.get(key) === promise) {
+      inflight.delete(key);
+    }
+  });
+  inflight.set(key, promise);
+  return promise;
+}
+
 export function invalidateCacheKey(key: string): void {
   store.delete(key);
 }
 
+export function invalidateCachePrefix(prefix: string): void {
+  for (const key of store.keys()) {
+    if (key.startsWith(prefix)) {
+      store.delete(key);
+    }
+  }
+}
+
 export function clearAppCache(): void {
   store.clear();
+  inflight.clear();
 }

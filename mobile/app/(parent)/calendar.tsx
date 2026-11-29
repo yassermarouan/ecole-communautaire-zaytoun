@@ -1,62 +1,79 @@
-import React, { useCallback, useState } from 'react';
-import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback } from 'react';
+import { FlatList, StyleSheet, Text, View } from 'react-native';
 import { sharedService } from '../../src/services/sharedService';
-import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
-import { CACHE_KEYS, getCached } from '../../src/lib/cache';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
 import { EVENT_TYPE_LABELS, formatDateFr } from '../../src/lib/format';
 import { Colors, Spacing, Typography } from '../../src/lib/theme';
-import { Card, EmptyState, StatusBadge } from '../../src/components/UI';
+import {
+  Card,
+  EmptyState,
+  LoadingScreen,
+  PaginatedFooter,
+  StatusBadge,
+} from '../../src/components/UI';
 import { SchoolEvent } from '../../src/types/database';
 
 export default function ParentCalendarScreen() {
-  const cached = getCached<SchoolEvent[]>(CACHE_KEYS.schoolEvents);
-  const [events, setEvents] = useState<SchoolEvent[]>(cached ?? []);
-  const [loading, setLoading] = useState(!cached);
+  const {
+    items: events,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    refresh,
+    loadMore,
+  } = usePaginatedList<SchoolEvent>({
+    pageSize: 20,
+    fetcher: useCallback(
+      ({ offset, limit }) => sharedService.getSchoolEventsPage({ offset, limit }),
+      []
+    ),
+  });
 
-  const loadData = useCallback(async () => {
-    if (!getCached(CACHE_KEYS.schoolEvents)) setLoading(true);
-    try {
-      setEvents(await sharedService.getSchoolEvents());
-    } catch (err) {
-      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useAsyncLoad(loadData);
+  if (loading && events.length === 0) {
+    return <LoadingScreen message="Chargement du calendrier..." />;
+  }
 
   return (
-    <ScrollView
+    <FlatList
       style={styles.container}
       contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} colors={[Colors.primary]} />}
-    >
-      <Text style={Typography.title}>Calendrier scolaire</Text>
-      <Text style={Typography.caption}>
-        Vacances, réunions parents-enseignants, examens et événements de l’école
-      </Text>
-
-      {events.length === 0 ? (
+      data={events}
+      keyExtractor={(item) => item.id}
+      refreshing={refreshing}
+      onRefresh={refresh}
+      onEndReached={loadMore}
+      onEndReachedThreshold={0.4}
+      ListHeaderComponent={
+        <View style={{ gap: 4 }}>
+          <Text style={Typography.title}>Calendrier scolaire</Text>
+          <Text style={Typography.caption}>
+            Vacances, réunions parents-enseignants, examens et événements de l’école
+          </Text>
+        </View>
+      }
+      ListEmptyComponent={
         <Card>
           <EmptyState icon="calendar-outline" title="Aucun événement planifié" />
         </Card>
-      ) : (
-        events.map((ev) => (
-          <Card key={ev.id} style={{ gap: 4 }}>
-            <View style={styles.rowBetween}>
-              <Text style={[styles.title, { flex: 1 }]}>{ev.title}</Text>
-              <StatusBadge label={EVENT_TYPE_LABELS[ev.event_type]} tone="info" />
-            </View>
-            <Text style={Typography.caption}>
-              Date : {formatDateFr(ev.event_date)}
-              {ev.classes?.name ? ` • ${ev.classes.name}` : ''}
-            </Text>
-            {ev.description ? <Text style={Typography.body}>{ev.description}</Text> : null}
-          </Card>
-        ))
+      }
+      ListFooterComponent={
+        <PaginatedFooter loadingMore={loadingMore} hasMore={hasMore} itemCount={events.length} />
+      }
+      renderItem={({ item: ev }) => (
+        <Card style={{ gap: 4 }}>
+          <View style={styles.rowBetween}>
+            <Text style={[styles.title, { flex: 1 }]}>{ev.title}</Text>
+            <StatusBadge label={EVENT_TYPE_LABELS[ev.event_type]} tone="info" />
+          </View>
+          <Text style={Typography.caption}>
+            Date : {formatDateFr(ev.event_date)}
+            {ev.classes?.name ? ` • ${ev.classes.name}` : ''}
+          </Text>
+          {ev.description ? <Text style={Typography.body}>{ev.description}</Text> : null}
+        </Card>
       )}
-    </ScrollView>
+    />
   );
 }
 

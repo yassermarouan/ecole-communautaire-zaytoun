@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import {
   Alert,
+  FlatList,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -11,6 +12,7 @@ import {
 } from 'react-native';
 import { useAuth } from '../../src/lib/auth';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
 import { teacherService } from '../../src/services/teacherService';
 import { ATTENDANCE_STATUS_LABELS, formatDateFr, getTodayIsoDate } from '../../src/lib/format';
 import { Colors, Radius, Spacing, Typography } from '../../src/lib/theme';
@@ -19,6 +21,8 @@ import {
   Card,
   EmptyState,
   FormField,
+  LoadingScreen,
+  PaginatedFooter,
   PrimaryButton,
   SelectField,
 } from '../../src/components/UI';
@@ -47,7 +51,6 @@ export default function TeacherClassworkScreen() {
   const [attMap, setAttMap] = useState<Record<string, { status: AttendanceStatus; comment: string }>>({});
 
   // Evaluations & Grades state
-  const [evaluations, setEvaluations] = useState<Evaluation[]>([]);
   const [evalModal, setEvalModal] = useState(false);
   const [evAssignmentId, setEvAssignmentId] = useState('');
   const [evTitle, setEvTitle] = useState('');
@@ -66,12 +69,8 @@ export default function TeacherClassworkScreen() {
     try {
       const t = await teacherService.getMyTeacherRecord(profileId);
       setTeacher(t);
-      const [ass, evs] = await Promise.all([
-        teacherService.getMyAssignments(t.id),
-        teacherService.getMyEvaluations(t.id),
-      ]);
+      const ass = await teacherService.getMyAssignments(t.id);
       setAssignments(ass);
-      setEvaluations(evs);
       if (ass[0]) {
         setAttClassId((prev) => prev || ass[0].class_id);
         setEvAssignmentId((prev) => prev || ass[0].id);
@@ -85,8 +84,22 @@ export default function TeacherClassworkScreen() {
 
   useAsyncLoad(loadBase);
 
+  const teacherId = teacher?.id;
+
+  const evaluationsPager = usePaginatedList<Evaluation>({
+    pageSize: 20,
+    enabled: Boolean(teacherId) && tab === 'grades',
+    deps: [teacherId],
+    fetcher: useCallback(
+      ({ offset, limit }) =>
+        teacherId ? teacherService.getMyEvaluationsPage(teacherId, { offset, limit }) : Promise.resolve({ items: [], hasMore: false }),
+      [teacherId]
+    ),
+  });
+
   const loadAttendanceSheet = useCallback(async () => {
-    if (!attClassId || !attDate) return;
+    if (!attClassId || !attDate || tab !== 'attendance') return;
+    setLoading(true);
     try {
       const [students, existing] = await Promise.all([
         teacherService.getStudentsInClass(attClassId),
@@ -104,14 +117,12 @@ export default function TeacherClassworkScreen() {
       setAttMap(nextMap);
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement appel impossible.');
+    } finally {
+      setLoading(false);
     }
-  }, [attClassId, attDate]);
+  }, [attClassId, attDate, tab]);
 
-  const loadSheetIfReady = useCallback(async () => {
-    if (attClassId) await loadAttendanceSheet();
-  }, [attClassId, loadAttendanceSheet]);
-
-  useAsyncLoad(loadSheetIfReady);
+  useAsyncLoad(loadAttendanceSheet);
 
   const handleSaveAttendance = async () => {
     if (!teacher || !attClassId || attStudents.length === 0) return;
@@ -153,7 +164,7 @@ export default function TeacherClassworkScreen() {
       });
       setEvalModal(false);
       setEvTitle('');
-      await loadBase();
+      await evaluationsPager.refresh();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Création impossible.');
     } finally {
@@ -253,116 +264,135 @@ export default function TeacherClassworkScreen() {
         </TouchableOpacity>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadBase} colors={[Colors.primary]} />}
-      >
-        {tab === 'attendance' ? (
-          <>
-            <Card>
-              <SelectField
-                label="Classe"
-                value={attClassId}
-                options={uniqueClasses.map((c) => ({ value: c.id, label: c.name }))}
-                onChange={setAttClassId}
-              />
-              <FormField
-                label="Date de l'appel (AAAA-MM-JJ)"
-                value={attDate}
-                onChangeText={setAttDate}
-              />
-            </Card>
+      {tab === 'attendance' ? (
+        <ScrollView
+          contentContainerStyle={styles.content}
+          refreshControl={
+            <RefreshControl
+              refreshing={loading}
+              onRefresh={() => void Promise.all([loadBase(), loadAttendanceSheet()])}
+              colors={[Colors.primary]}
+            />
+          }
+        >
+          <Card>
+            <SelectField
+              label="Classe"
+              value={attClassId}
+              options={uniqueClasses.map((c) => ({ value: c.id, label: c.name }))}
+              onChange={setAttClassId}
+            />
+            <FormField
+              label="Date de l'appel (AAAA-MM-JJ)"
+              value={attDate}
+              onChangeText={setAttDate}
+            />
+          </Card>
 
-            {attStudents.length === 0 ? (
-              <EmptyState title="Aucun élève dans cette classe" />
-            ) : (
-              <>
-                {attStudents.map((st) => {
-                  const current = attMap[st.id]?.status ?? 'present';
-                  return (
-                    <Card key={st.id} style={{ gap: Spacing.sm }}>
-                      <Text style={styles.title}>{st.full_name}</Text>
-                      <View style={styles.statusRow}>
-                        {(['present', 'absent', 'en_retard'] as AttendanceStatus[]).map((s) => {
-                          const active = current === s;
-                          return (
-                            <TouchableOpacity
-                              key={s}
-                              style={[
-                                styles.attBtn,
-                                active && {
-                                  backgroundColor:
-                                    s === 'present'
-                                      ? Colors.success
-                                      : s === 'absent'
-                                        ? Colors.danger
-                                        : Colors.warning,
-                                },
-                              ]}
-                              onPress={() =>
-                                setAttMap((prev) => ({
-                                  ...prev,
-                                  [st.id]: { ...prev[st.id], status: s },
-                                }))
-                              }
-                            >
-                              <Text style={[styles.attBtnText, active && { color: '#FFFFFF' }]}>
-                                {ATTENDANCE_STATUS_LABELS[s]}
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
-                      <TextInput
-                        value={attMap[st.id]?.comment ?? ''}
-                        onChangeText={(txt) =>
-                          setAttMap((prev) => ({
-                            ...prev,
-                            [st.id]: { ...prev[st.id], comment: txt },
-                          }))
-                        }
-                        placeholder="Observation (optionnel)"
-                        placeholderTextColor={Colors.textMuted}
-                        style={styles.commentInput}
-                      />
-                    </Card>
-                  );
-                })}
-                <PrimaryButton
-                  title="Enregistrer les présences"
-                  onPress={handleSaveAttendance}
-                  loading={saving}
-                  icon="checkmark-circle-outline"
-                />
-              </>
-            )}
-          </>
-        ) : (
-          <>
+          {attStudents.length === 0 ? (
+            <EmptyState title="Aucun élève dans cette classe" />
+          ) : (
+            <>
+              {attStudents.map((st) => {
+                const current = attMap[st.id]?.status ?? 'present';
+                return (
+                  <Card key={st.id} style={{ gap: Spacing.sm }}>
+                    <Text style={styles.title}>{st.full_name}</Text>
+                    <View style={styles.statusRow}>
+                      {(['present', 'absent', 'en_retard'] as AttendanceStatus[]).map((s) => {
+                        const active = current === s;
+                        return (
+                          <TouchableOpacity
+                            key={s}
+                            style={[
+                              styles.attBtn,
+                              active && {
+                                backgroundColor:
+                                  s === 'present'
+                                    ? Colors.success
+                                    : s === 'absent'
+                                      ? Colors.danger
+                                      : Colors.warning,
+                              },
+                            ]}
+                            onPress={() =>
+                              setAttMap((prev) => ({
+                                ...prev,
+                                [st.id]: { ...prev[st.id], status: s },
+                              }))
+                            }
+                          >
+                            <Text style={[styles.attBtnText, active && { color: '#FFFFFF' }]}>
+                              {ATTENDANCE_STATUS_LABELS[s]}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                    <TextInput
+                      value={attMap[st.id]?.comment ?? ''}
+                      onChangeText={(txt) =>
+                        setAttMap((prev) => ({
+                          ...prev,
+                          [st.id]: { ...prev[st.id], comment: txt },
+                        }))
+                      }
+                      placeholder="Observation (optionnel)"
+                      placeholderTextColor={Colors.textMuted}
+                      style={styles.commentInput}
+                    />
+                  </Card>
+                );
+              })}
+              <PrimaryButton
+                title="Enregistrer les présences"
+                onPress={handleSaveAttendance}
+                loading={saving}
+                icon="checkmark-circle-outline"
+              />
+            </>
+          )}
+        </ScrollView>
+      ) : evaluationsPager.loading && evaluationsPager.items.length === 0 ? (
+        <LoadingScreen message="Chargement des évaluations..." />
+      ) : (
+        <FlatList
+          data={evaluationsPager.items}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.content}
+          refreshing={evaluationsPager.refreshing}
+          onRefresh={evaluationsPager.refresh}
+          onEndReached={evaluationsPager.loadMore}
+          onEndReachedThreshold={0.4}
+          ListHeaderComponent={
             <PrimaryButton
               title="Créer une évaluation"
               icon="add-circle-outline"
               onPress={() => setEvalModal(true)}
               disabled={assignments.length === 0}
             />
-            {evaluations.length === 0 ? (
-              <EmptyState title="Aucune évaluation créée" />
-            ) : (
-              evaluations.map((ev) => (
-                <Card key={ev.id} style={{ gap: 6 }} onPress={() => openGrading(ev)}>
-                  <Text style={styles.title}>{ev.title}</Text>
-                  <Text style={Typography.caption}>
-                    {ev.subjects?.name} • {ev.classes?.name} • {formatDateFr(ev.evaluation_date)} • Sur {ev.max_score}
-                  </Text>
-                  <Text style={{ color: Colors.primary, fontWeight: '700', fontSize: 13 }}>
-                    Saisir ou modifier les notes →
-                  </Text>
-                </Card>
-              ))
-            )}
-          </>
-        )}
-      </ScrollView>
+          }
+          ListEmptyComponent={<EmptyState title="Aucune évaluation créée" />}
+          ListFooterComponent={
+            <PaginatedFooter
+              loadingMore={evaluationsPager.loadingMore}
+              hasMore={evaluationsPager.hasMore}
+              itemCount={evaluationsPager.items.length}
+            />
+          }
+          renderItem={({ item: ev }) => (
+            <Card style={{ gap: 6 }} onPress={() => void openGrading(ev)}>
+              <Text style={styles.title}>{ev.title}</Text>
+              <Text style={Typography.caption}>
+                {ev.subjects?.name} • {ev.classes?.name} • {formatDateFr(ev.evaluation_date)} • Sur {ev.max_score}
+              </Text>
+              <Text style={{ color: Colors.primary, fontWeight: '700', fontSize: 13 }}>
+                Saisir ou modifier les notes →
+              </Text>
+            </Card>
+          )}
+        />
+      )}
 
       {/* Modal Nouvelle Évaluation */}
       <AppModal

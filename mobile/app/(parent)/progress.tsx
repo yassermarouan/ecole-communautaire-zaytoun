@@ -1,8 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import {
-  Alert,
-  RefreshControl,
-  ScrollView,
+  FlatList,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -10,62 +8,77 @@ import {
 } from 'react-native';
 import { useParent } from '../../src/lib/parentContext';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
-import { CACHE_KEYS, getCached } from '../../src/lib/cache';
-import { parentService } from '../../src/services/parentService';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
+import { CACHE_KEYS, getCached, invalidateCacheKey } from '../../src/lib/cache';
+import { ChildProgressSummary, parentService } from '../../src/services/parentService';
 import { ATTENDANCE_STATUS_LABELS, formatDateFr } from '../../src/lib/format';
 import { Colors, Radius, Spacing, Typography } from '../../src/lib/theme';
-import { Card, EmptyState, SectionHeader, StatusBadge } from '../../src/components/UI';
+import {
+  Card,
+  EmptyState,
+  LoadingScreen,
+  PaginatedFooter,
+  SectionHeader,
+  StatusBadge,
+} from '../../src/components/UI';
 import { AttendanceRecord, GradeRecord } from '../../src/types/database';
 
 export default function ParentProgressScreen() {
   const { selectedChild } = useParent();
   const [tab, setTab] = useState<'grades' | 'attendance'>('grades');
-  const [grades, setGrades] = useState<GradeRecord[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [summary, setSummary] = useState<ChildProgressSummary>({
+    avg20: null,
+    subjectAverages: [],
+    attendanceCounts: { present: 0, absent: 0, en_retard: 0 },
+  });
 
-  const loadData = useCallback(async () => {
-    const stId = selectedChild?.student.id;
-    if (!stId) return;
-    const cachedG = getCached<GradeRecord[]>(CACHE_KEYS.childGrades(stId));
-    const cachedA = getCached<AttendanceRecord[]>(CACHE_KEYS.childAttendance(stId));
-    if (cachedG) setGrades(cachedG);
-    if (cachedA) setAttendance(cachedA);
-    if (!cachedG || !cachedA) setLoading(true);
+  const studentId = selectedChild?.student.id;
+
+  const loadSummary = useCallback(async () => {
+    if (!studentId) return;
+    const cached = getCached<ChildProgressSummary>(CACHE_KEYS.parentProgressSummary(studentId));
+    if (cached) setSummary(cached);
     try {
-      const [g, a] = await Promise.all([
-        parentService.getChildGrades(stId),
-        parentService.getChildAttendance(stId),
-      ]);
-      setGrades(g);
-      setAttendance(a);
-    } catch (err) {
-      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
-    } finally {
-      setLoading(false);
+      const data = await parentService.getChildProgressSummary(studentId);
+      setSummary(data);
+    } catch {
+      // Handled gracefully alongside list loading
     }
-  }, [selectedChild?.student.id]);
+  }, [studentId]);
 
-  useAsyncLoad(loadData);
+  useAsyncLoad(loadSummary);
 
-  const avg20 =
-    grades.length > 0
-      ? (
-          grades.reduce((acc, g) => acc + (g.grade / (g.evaluations?.max_score || 20)) * 20, 0) /
-          grades.length
-        ).toFixed(2)
-      : null;
+  const gradesPager = usePaginatedList<GradeRecord>({
+    pageSize: 20,
+    enabled: Boolean(studentId) && tab === 'grades',
+    deps: [studentId],
+    fetcher: useCallback(
+      ({ offset, limit }) =>
+        studentId ? parentService.getChildGradesPage(studentId, { offset, limit }) : Promise.resolve({ items: [], hasMore: false }),
+      [studentId]
+    ),
+  });
 
-  const subjectAverages = Object.entries(
-    grades.reduce<Record<string, { total: number; count: number }>>((acc, g) => {
-      const name = g.subjects?.name ?? 'Matière';
-      const normalized = (g.grade / (g.evaluations?.max_score || 20)) * 20;
-      if (!acc[name]) acc[name] = { total: 0, count: 0 };
-      acc[name].total += normalized;
-      acc[name].count += 1;
-      return acc;
-    }, {})
-  ).map(([name, stat]) => ({ name, avg: (stat.total / stat.count).toFixed(2), count: stat.count }));
+  const attendancePager = usePaginatedList<AttendanceRecord>({
+    pageSize: 30,
+    enabled: Boolean(studentId) && tab === 'attendance',
+    deps: [studentId],
+    fetcher: useCallback(
+      ({ offset, limit }) =>
+        studentId ? parentService.getChildAttendancePage(studentId, { offset, limit }) : Promise.resolve({ items: [], hasMore: false }),
+      [studentId]
+    ),
+  });
+
+  const handleRefreshGrades = async () => {
+    if (studentId) invalidateCacheKey(CACHE_KEYS.parentProgressSummary(studentId));
+    await Promise.all([loadSummary(), gradesPager.refresh()]);
+  };
+
+  const handleRefreshAttendance = async () => {
+    if (studentId) invalidateCacheKey(CACHE_KEYS.parentProgressSummary(studentId));
+    await Promise.all([loadSummary(), attendancePager.refresh()]);
+  };
 
   return (
     <View style={styles.container}>
@@ -84,117 +97,153 @@ export default function ParentProgressScreen() {
         </TouchableOpacity>
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} colors={[Colors.primary]} />}
-      >
-        {selectedChild ? (
-          <Text style={[Typography.caption, { marginBottom: Spacing.sm }]}>
-            Suivi de {selectedChild.student.full_name}
-            {selectedChild.student.classes?.name ? ` • ${selectedChild.student.classes.name}` : ''}
-          </Text>
-        ) : null}
-
-        {tab === 'grades' ? (
-          <>
-            {avg20 ? (
-              <Card style={styles.summaryCard}>
-                <Text style={Typography.caption}>Moyenne générale indicative</Text>
-                <Text style={styles.avgValue}>{avg20} / 20</Text>
-              </Card>
-            ) : null}
-
-            {subjectAverages.length > 0 ? (
-              <>
-                <SectionHeader title="Moyenne par matière" />
-                <Card style={{ gap: Spacing.sm }}>
-                  {subjectAverages.map((sa) => (
-                    <View key={sa.name} style={styles.rowBetween}>
-                      <View>
-                        <Text style={styles.title}>{sa.name}</Text>
-                        <Text style={Typography.caption}>{sa.count} évaluation(s)</Text>
-                      </View>
-                      <StatusBadge label={`${sa.avg} / 20`} tone="info" />
-                    </View>
-                  ))}
-                </Card>
-              </>
-            ) : null}
-
-            <SectionHeader title="Détail des évaluations" />
-            {grades.length === 0 ? (
-              <EmptyState title="Aucune note disponible" />
-            ) : (
-              grades.map((g) => (
-                <Card key={g.id} style={{ gap: 6 }}>
-                  <View style={styles.rowBetween}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.title}>{g.subjects?.name}</Text>
-                      <Text style={Typography.caption}>
-                        {g.evaluations?.title} • {formatDateFr(g.evaluations?.evaluation_date)}
-                        {g.teachers?.profiles?.full_name ? ` • Prof. ${g.teachers.profiles.full_name}` : ''}
-                      </Text>
-                    </View>
-                    <StatusBadge
-                      label={`${g.grade} / ${g.evaluations?.max_score ?? 20}`}
-                      tone="success"
-                    />
-                  </View>
-                  {g.comment ? <Text style={Typography.body}>Remarque : {g.comment}</Text> : null}
-                </Card>
-              ))
-            )}
-          </>
+      {tab === 'grades' ? (
+        gradesPager.loading && gradesPager.items.length === 0 ? (
+          <LoadingScreen message="Chargement des notes..." />
         ) : (
-          <>
-            <Card>
-              <View style={styles.attSummary}>
-                <View style={styles.attCell}>
-                  <Text style={[styles.attNum, { color: Colors.success }]}>
-                    {attendance.filter((a) => a.status === 'present').length}
+          <FlatList
+            data={gradesPager.items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.content}
+            refreshing={gradesPager.refreshing}
+            onRefresh={() => void handleRefreshGrades()}
+            onEndReached={gradesPager.loadMore}
+            onEndReachedThreshold={0.4}
+            ListHeaderComponent={
+              <View style={{ gap: Spacing.md }}>
+                {selectedChild ? (
+                  <Text style={Typography.caption}>
+                    Suivi de {selectedChild.student.full_name}
+                    {selectedChild.student.classes?.name ? ` • ${selectedChild.student.classes.name}` : ''}
                   </Text>
-                  <Text style={Typography.caption}>Présents</Text>
-                </View>
-                <View style={styles.attCell}>
-                  <Text style={[styles.attNum, { color: Colors.danger }]}>
-                    {attendance.filter((a) => a.status === 'absent').length}
-                  </Text>
-                  <Text style={Typography.caption}>Absents</Text>
-                </View>
-                <View style={styles.attCell}>
-                  <Text style={[styles.attNum, { color: Colors.warning }]}>
-                    {attendance.filter((a) => a.status === 'en_retard').length}
-                  </Text>
-                  <Text style={Typography.caption}>Retards</Text>
-                </View>
-              </View>
-            </Card>
+                ) : null}
 
-            {attendance.length === 0 ? (
-              <EmptyState title="Aucun relevé de présence" />
-            ) : (
-              attendance.map((a) => (
-                <Card key={a.id} style={{ gap: 4 }}>
-                  <View style={styles.rowBetween}>
-                    <Text style={styles.title}>{formatDateFr(a.attendance_date)}</Text>
-                    <StatusBadge
-                      label={ATTENDANCE_STATUS_LABELS[a.status]}
-                      tone={
-                        a.status === 'present'
-                          ? 'success'
-                          : a.status === 'absent'
-                            ? 'danger'
-                            : 'warning'
-                      }
-                    />
+                {summary.avg20 ? (
+                  <Card style={styles.summaryCard}>
+                    <Text style={Typography.caption}>Moyenne générale indicative</Text>
+                    <Text style={styles.avgValue}>{summary.avg20} / 20</Text>
+                  </Card>
+                ) : null}
+
+                {summary.subjectAverages.length > 0 ? (
+                  <>
+                    <SectionHeader title="Moyenne par matière" />
+                    <Card style={{ gap: Spacing.sm }}>
+                      {summary.subjectAverages.map((sa) => (
+                        <View key={sa.name} style={styles.rowBetween}>
+                          <View>
+                            <Text style={styles.title}>{sa.name}</Text>
+                            <Text style={Typography.caption}>{sa.count} évaluation(s)</Text>
+                          </View>
+                          <StatusBadge label={`${sa.avg} / 20`} tone="info" />
+                        </View>
+                      ))}
+                    </Card>
+                  </>
+                ) : null}
+
+                <SectionHeader title="Détail des évaluations" />
+              </View>
+            }
+            ListEmptyComponent={<EmptyState title="Aucune note disponible" />}
+            ListFooterComponent={
+              <PaginatedFooter
+                loadingMore={gradesPager.loadingMore}
+                hasMore={gradesPager.hasMore}
+                itemCount={gradesPager.items.length}
+              />
+            }
+            renderItem={({ item: g }) => (
+              <Card style={{ gap: 6 }}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.title}>{g.subjects?.name}</Text>
+                    <Text style={Typography.caption}>
+                      {g.evaluations?.title} • {formatDateFr(g.evaluations?.evaluation_date)}
+                      {g.teachers?.profiles?.full_name ? ` • Prof. ${g.teachers.profiles.full_name}` : ''}
+                    </Text>
                   </View>
-                  {a.comment ? <Text style={Typography.caption}>{a.comment}</Text> : null}
-                </Card>
-              ))
+                  <StatusBadge
+                    label={`${g.grade} / ${g.evaluations?.max_score ?? 20}`}
+                    tone="success"
+                  />
+                </View>
+                {g.comment ? <Text style={Typography.body}>Remarque : {g.comment}</Text> : null}
+              </Card>
             )}
-          </>
-        )}
-      </ScrollView>
+          />
+        )
+      ) : attendancePager.loading && attendancePager.items.length === 0 ? (
+        <LoadingScreen message="Chargement de l'assiduité..." />
+      ) : (
+        <FlatList
+          data={attendancePager.items}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.content}
+          refreshing={attendancePager.refreshing}
+          onRefresh={() => void handleRefreshAttendance()}
+          onEndReached={attendancePager.loadMore}
+          onEndReachedThreshold={0.4}
+          ListHeaderComponent={
+            <View style={{ gap: Spacing.md }}>
+              {selectedChild ? (
+                <Text style={Typography.caption}>
+                  Suivi de {selectedChild.student.full_name}
+                  {selectedChild.student.classes?.name ? ` • ${selectedChild.student.classes.name}` : ''}
+                </Text>
+              ) : null}
+              <Card>
+                <View style={styles.attSummary}>
+                  <View style={styles.attCell}>
+                    <Text style={[styles.attNum, { color: Colors.success }]}>
+                      {summary.attendanceCounts.present}
+                    </Text>
+                    <Text style={Typography.caption}>Présents</Text>
+                  </View>
+                  <View style={styles.attCell}>
+                    <Text style={[styles.attNum, { color: Colors.danger }]}>
+                      {summary.attendanceCounts.absent}
+                    </Text>
+                    <Text style={Typography.caption}>Absents</Text>
+                  </View>
+                  <View style={styles.attCell}>
+                    <Text style={[styles.attNum, { color: Colors.warning }]}>
+                      {summary.attendanceCounts.en_retard}
+                    </Text>
+                    <Text style={Typography.caption}>Retards</Text>
+                  </View>
+                </View>
+              </Card>
+            </View>
+          }
+          ListEmptyComponent={<EmptyState title="Aucun relevé de présence" />}
+          ListFooterComponent={
+            <PaginatedFooter
+              loadingMore={attendancePager.loadingMore}
+              hasMore={attendancePager.hasMore}
+              itemCount={attendancePager.items.length}
+            />
+          }
+          renderItem={({ item: a }) => (
+            <Card style={{ gap: 4 }}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.title}>{formatDateFr(a.attendance_date)}</Text>
+                <StatusBadge
+                  label={ATTENDANCE_STATUS_LABELS[a.status]}
+                  tone={
+                    a.status === 'present'
+                      ? 'success'
+                      : a.status === 'absent'
+                        ? 'danger'
+                        : 'warning'
+                  }
+                />
+              </View>
+              {a.comment ? <Text style={Typography.caption}>{a.comment}</Text> : null}
+            </Card>
+          )}
+        />
+      )}
     </View>
   );
 }

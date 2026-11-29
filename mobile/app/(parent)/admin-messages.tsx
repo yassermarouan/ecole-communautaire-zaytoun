@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Alert, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { sharedService } from '../../src/services/sharedService';
@@ -32,17 +32,22 @@ export default function ParentAdminMessagesScreen() {
   useAsyncLoad(loadData);
 
   return (
-    <ScrollView
+    <FlatList
       style={styles.container}
       contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} colors={[Colors.primary]} />}
-    >
-      <Text style={Typography.title}>Boîte de messagerie — Administration</Text>
-      <Text style={Typography.caption}>
-        Échangez directement avec la direction et le secrétariat de l’École Communautaire Zaytoun
-      </Text>
-
-      {adminContacts.length === 0 ? (
+      data={adminContacts}
+      keyExtractor={(item) => item.id}
+      refreshing={loading}
+      onRefresh={() => void loadData()}
+      ListHeaderComponent={
+        <View style={{ gap: 4 }}>
+          <Text style={Typography.title}>Boîte de messagerie — Administration</Text>
+          <Text style={Typography.caption}>
+            Échangez directement avec la direction et le secrétariat de l’École Communautaire Zaytoun
+          </Text>
+        </View>
+      }
+      ListEmptyComponent={
         <Card>
           <EmptyState
             icon="mail-outline"
@@ -50,34 +55,32 @@ export default function ParentAdminMessagesScreen() {
             description="Les messages avec la direction apparaîtront ici."
           />
         </Card>
-      ) : (
-        adminContacts.map((c) => (
-          <Card
-            key={c.id}
-            style={{ gap: Spacing.sm }}
-            onPress={() => router.push({ pathname: '/chat/[userId]', params: { userId: c.id, name: c.full_name } })}
-          >
-            <View style={styles.rowBetween}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.title}>{c.full_name}</Text>
-                <Text style={Typography.caption}>{c.subtitle}</Text>
-              </View>
-              {c.unread_count > 0 ? (
-                <StatusBadge label={`${c.unread_count} non lu(s)`} tone="warning" />
-              ) : (
-                <Ionicons name="mail-open-outline" size={20} color={Colors.primary} />
-              )}
+      }
+      renderItem={({ item: c }) => (
+        <Card
+          style={{ gap: Spacing.sm }}
+          onPress={() => router.push({ pathname: '/chat/[userId]', params: { userId: c.id, name: c.full_name } })}
+        >
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.title}>{c.full_name}</Text>
+              <Text style={Typography.caption}>{c.subtitle}</Text>
             </View>
-            <PrimaryButton
-              title="Ouvrir la boîte de discussion"
-              variant="secondary"
-              icon="chatbubble-ellipses-outline"
-              onPress={() => router.push({ pathname: '/chat/[userId]', params: { userId: c.id, name: c.full_name } })}
-            />
-          </Card>
-        ))
+            {c.unread_count > 0 ? (
+              <StatusBadge label={`${c.unread_count} non lu(s)`} tone="warning" />
+            ) : (
+              <Ionicons name="mail-open-outline" size={20} color={Colors.primary} />
+            )}
+          </View>
+          <PrimaryButton
+            title="Ouvrir la boîte de discussion"
+            variant="secondary"
+            icon="chatbubble-ellipses-outline"
+            onPress={() => router.push({ pathname: '/chat/[userId]', params: { userId: c.id, name: c.full_name } })}
+          />
+        </Card>
       )}
-    </ScrollView>
+    />
   );
 }
 

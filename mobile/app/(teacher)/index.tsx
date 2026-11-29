@@ -11,7 +11,6 @@ import { useRouter } from 'expo-router';
 import { useAuth } from '../../src/lib/auth';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
 import { teacherService } from '../../src/services/teacherService';
-import { sharedService } from '../../src/services/sharedService';
 import { formatDateFr } from '../../src/lib/format';
 import { Colors, Spacing, Typography } from '../../src/lib/theme';
 import {
@@ -30,6 +29,7 @@ export default function TeacherDashboardScreen() {
   const router = useRouter();
   const [teacher, setTeacher] = useState<Teacher | null>(null);
   const [assignments, setAssignments] = useState<TeacherAssignment[]>([]);
+  const [publishedCount, setPublishedCount] = useState(0);
   const [homework, setHomework] = useState<Homework[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -44,14 +44,14 @@ export default function TeacherDashboardScreen() {
     try {
       const t = await teacherService.getMyTeacherRecord(profileId);
       setTeacher(t);
-      const [ass, hw, ann] = await Promise.all([
+      const [ass, summary] = await Promise.all([
         teacherService.getMyAssignments(t.id),
-        teacherService.getMyHomework(t.id),
-        sharedService.getAnnouncements(),
+        teacherService.getDashboardSummary(t.id),
       ]);
       setAssignments(ass);
-      setHomework(hw);
-      setAnnouncements(ann.slice(0, 3));
+      setPublishedCount(summary.publishedHomeworkCount);
+      setHomework(summary.recentHomework);
+      setAnnouncements(summary.announcements);
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
     } finally {
@@ -92,7 +92,7 @@ export default function TeacherDashboardScreen() {
         <StatCard label="Classes assignées" value={uniqueClasses.length} icon="school-outline" />
         <StatCard
           label="Devoirs publiés"
-          value={homework.filter((h) => h.status === 'publie').length}
+          value={publishedCount}
           icon="document-text-outline"
           color={Colors.info}
           bgColor={Colors.infoBg}

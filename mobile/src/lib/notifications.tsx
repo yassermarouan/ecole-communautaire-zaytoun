@@ -24,11 +24,17 @@ setNotificationHandler({
   }),
 });
 
+const NOTIFICATION_COLUMNS = 'id, user_id, title, message, type, related_id, is_read, created_at';
+const NOTIF_PAGE_SIZE = 25;
+
 interface NotificationsContextValue {
   notifications: AppNotification[];
   unreadCount: number;
   loading: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
   refresh: () => Promise<void>;
+  loadMore: () => Promise<void>;
   markAsRead: (id: string) => Promise<void>;
   markAllAsRead: () => Promise<void>;
 }
@@ -69,25 +75,59 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
   const { profile } = useAuth();
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
 
   const profileId = profile?.id;
 
   const refresh = useCallback(async () => {
     if (!profileId) {
       setNotifications([]);
+      setHasMore(false);
       return;
     }
     setLoading(true);
-    const { data } = await supabase
-      .from('notifications')
-      .select('*')
-      .eq('user_id', profileId)
-      .order('created_at', { ascending: false })
-      .limit(60);
+    try {
+      const { data } = await supabase
+        .from('notifications')
+        .select(NOTIFICATION_COLUMNS)
+        .eq('user_id', profileId)
+        .order('created_at', { ascending: false })
+        .limit(NOTIF_PAGE_SIZE + 1);
 
-    setNotifications((data as AppNotification[]) ?? []);
-    setLoading(false);
+      const rows = (data as AppNotification[]) ?? [];
+      setHasMore(rows.length > NOTIF_PAGE_SIZE);
+      setNotifications(rows.length > NOTIF_PAGE_SIZE ? rows.slice(0, NOTIF_PAGE_SIZE) : rows);
+    } finally {
+      setLoading(false);
+    }
   }, [profileId]);
+
+  const loadMore = useCallback(async () => {
+    if (!profileId || loading || loadingMore || !hasMore || notifications.length === 0) return;
+    setLoadingMore(true);
+    try {
+      const oldest = notifications[notifications.length - 1];
+      const { data } = await supabase
+        .from('notifications')
+        .select(NOTIFICATION_COLUMNS)
+        .eq('user_id', profileId)
+        .lt('created_at', oldest.created_at)
+        .order('created_at', { ascending: false })
+        .limit(NOTIF_PAGE_SIZE + 1);
+
+      const rows = (data as AppNotification[]) ?? [];
+      const more = rows.length > NOTIF_PAGE_SIZE;
+      const sliced = more ? rows.slice(0, NOTIF_PAGE_SIZE) : rows;
+      setHasMore(more);
+      setNotifications((prev) => {
+        const seen = new Set(prev.map((n) => n.id));
+        return [...prev, ...sliced.filter((n) => !seen.has(n.id))];
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [profileId, loading, loadingMore, hasMore, notifications]);
 
   useAsyncLoad(refresh);
 
@@ -138,7 +178,10 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
         notifications: visibleNotifications,
         unreadCount,
         loading,
+        loadingMore,
+        hasMore,
         refresh,
+        loadMore,
         markAsRead,
         markAllAsRead,
       }}

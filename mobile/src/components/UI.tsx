@@ -348,6 +348,28 @@ export function EmptyState({
   );
 }
 
+export function PaginatedFooter({
+  loadingMore,
+  hasMore,
+  itemCount,
+}: {
+  loadingMore: boolean;
+  hasMore: boolean;
+  itemCount: number;
+}) {
+  if (loadingMore) {
+    return (
+      <View style={styles.footerLoader}>
+        <ActivityIndicator size="small" color={Colors.primary} />
+      </View>
+    );
+  }
+  if (!hasMore && itemCount > 0) {
+    return <Text style={styles.footerEnd}>Fin de la liste</Text>;
+  }
+  return null;
+}
+
 const styles = StyleSheet.create({
   loadingContainer: {
     flex: 1,
@@ -567,5 +589,15 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: Colors.textMuted,
     textAlign: 'center',
+  },
+  footerLoader: {
+    paddingVertical: Spacing.md,
+    alignItems: 'center',
+  },
+  footerEnd: {
+    textAlign: 'center',
+    fontSize: 12,
+    color: Colors.textMuted,
+    paddingVertical: Spacing.sm,
   },
 });

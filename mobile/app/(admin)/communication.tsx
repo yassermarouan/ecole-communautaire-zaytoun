@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import {
   Alert,
+  FlatList,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -13,6 +14,7 @@ import { adminService } from '../../src/services/adminService';
 import { sharedService } from '../../src/services/sharedService';
 import { useAuth } from '../../src/lib/auth';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
 import {
   PickedFile,
   openOrDownloadPrivateFile,
@@ -31,6 +33,8 @@ import {
   Card,
   EmptyState,
   FormField,
+  LoadingScreen,
+  PaginatedFooter,
   PrimaryButton,
   SelectField,
   StatusBadge,
@@ -52,10 +56,9 @@ export default function AdminCommunicationScreen() {
   const [tab, setTab] = useState<TabKey>('announcements');
   const [loading, setLoading] = useState(false);
 
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [events, setEvents] = useState<SchoolEvent[]>([]);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [levels, setLevels] = useState<AcademicLevel[]>([]);
+  const [infoLoaded, setInfoLoaded] = useState(false);
 
   // Announcement modal
   const [annModal, setAnnModal] = useState(false);
@@ -86,20 +89,29 @@ export default function AdminCommunicationScreen() {
   const [massarUrl, setMassarUrl] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const loadData = useCallback(async () => {
+  const annPager = usePaginatedList<Announcement>({
+    pageSize: 15,
+    enabled: tab === 'announcements',
+    fetcher: useCallback(
+      ({ offset, limit }) => sharedService.getAnnouncementsPage({ offset, limit }),
+      []
+    ),
+  });
+
+  const eventPager = usePaginatedList<SchoolEvent>({
+    pageSize: 20,
+    enabled: tab === 'calendar',
+    fetcher: useCallback(
+      ({ offset, limit }) => sharedService.getSchoolEventsPage({ offset, limit }),
+      []
+    ),
+  });
+
+  const loadSchoolInfo = useCallback(async (force = false) => {
+    if (infoLoaded && !force) return;
     setLoading(true);
     try {
-      const [ann, ev, cls, lvl, info] = await Promise.all([
-        sharedService.getAnnouncements(),
-        sharedService.getSchoolEvents(),
-        adminService.getClasses(),
-        adminService.getAcademicLevels(),
-        sharedService.getSchoolInfo(),
-      ]);
-      setAnnouncements(ann);
-      setEvents(ev);
-      setClasses(cls);
-      setLevels(lvl);
+      const info = await sharedService.getSchoolInfo();
       if (info) {
         setDirectorName(info.director_name);
         setSchoolPhone(info.phone);
@@ -108,36 +120,73 @@ export default function AdminCommunicationScreen() {
         setOfficeHours(info.office_hours);
         setMassarUrl(info.massar_url);
       }
+      setInfoLoaded(true);
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [infoLoaded]);
 
-  useAsyncLoad(loadData);
-
-  const openAnnForm = (ann?: Announcement) => {
-    if (ann) {
-      setEditingAnn(ann);
-      setAnnTitle(ann.title);
-      setAnnDesc(ann.description);
-      setAnnTargetType(ann.target_type);
-      setAnnClassId(ann.target_class_id ?? '');
-      setAnnLevelId(ann.target_level_id ?? '');
-      setAnnStatus(ann.status);
-    } else {
-      setEditingAnn(null);
-      setAnnTitle('');
-      setAnnDesc('');
-      setAnnTargetType('all_parents');
-      setAnnClassId(classes[0]?.id ?? '');
-      setAnnLevelId(levels[0]?.id ?? '');
-      setAnnStatus('publie');
+  const loadInfoIfNeeded = useCallback(async () => {
+    if (tab === 'info') {
+      await loadSchoolInfo();
     }
-    setAnnImage(null);
-    setAnnDoc(null);
-    setAnnModal(true);
+  }, [tab, loadSchoolInfo]);
+
+  useAsyncLoad(loadInfoIfNeeded);
+
+  const ensureTargetOptionsLoaded = async (): Promise<{
+    cls: SchoolClass[];
+    lvl: AcademicLevel[];
+  }> => {
+    if (classes.length > 0 && levels.length > 0) {
+      return { cls: classes, lvl: levels };
+    }
+    const [cls, lvl] = await Promise.all([
+      adminService.getClasses(),
+      adminService.getAcademicLevels(),
+    ]);
+    setClasses(cls);
+    setLevels(lvl);
+    return { cls, lvl };
+  };
+
+  const openAnnForm = async (ann?: Announcement) => {
+    try {
+      const { cls, lvl } = await ensureTargetOptionsLoaded();
+      if (ann) {
+        setEditingAnn(ann);
+        setAnnTitle(ann.title);
+        setAnnDesc(ann.description);
+        setAnnTargetType(ann.target_type);
+        setAnnClassId(ann.target_class_id ?? '');
+        setAnnLevelId(ann.target_level_id ?? '');
+        setAnnStatus(ann.status);
+      } else {
+        setEditingAnn(null);
+        setAnnTitle('');
+        setAnnDesc('');
+        setAnnTargetType('all_parents');
+        setAnnClassId(cls[0]?.id ?? '');
+        setAnnLevelId(lvl[0]?.id ?? '');
+        setAnnStatus('publie');
+      }
+      setAnnImage(null);
+      setAnnDoc(null);
+      setAnnModal(true);
+    } catch (err) {
+      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+    }
+  };
+
+  const openEventForm = async () => {
+    try {
+      await ensureTargetOptionsLoaded();
+      setEvModal(true);
+    } catch (err) {
+      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+    }
   };
 
   const handleSaveAnnouncement = async () => {
@@ -177,7 +226,7 @@ export default function AdminCommunicationScreen() {
       });
 
       setAnnModal(false);
-      await loadData();
+      await annPager.refresh();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Publication impossible.');
     } finally {
@@ -203,7 +252,7 @@ export default function AdminCommunicationScreen() {
       setEvModal(false);
       setEvTitle('');
       setEvDesc('');
-      await loadData();
+      await eventPager.refresh();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Création impossible.');
     } finally {
@@ -250,134 +299,176 @@ export default function AdminCommunicationScreen() {
         ))}
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} colors={[Colors.primary]} />}
-      >
-        {tab === 'announcements' && (
-          <>
-            <PrimaryButton title="Publier une annonce / nouveauté" icon="megaphone-outline" onPress={() => openAnnForm()} />
-            {announcements.length === 0 ? (
-              <EmptyState title="Aucune annonce" />
-            ) : (
-              announcements.map((a) => (
-                <Card key={a.id} style={styles.card}>
-                  <View style={styles.rowBetween}>
-                    <Text style={[styles.title, { flex: 1 }]}>{a.title}</Text>
-                    <StatusBadge
-                      label={a.status === 'publie' ? 'Publiée' : a.status === 'archive' ? 'Archivée' : 'Brouillon'}
-                      tone={a.status === 'publie' ? 'success' : a.status === 'archive' ? 'neutral' : 'warning'}
-                    />
-                  </View>
-                  <Text style={Typography.caption}>
-                    Cible : {TARGET_TYPE_LABELS[a.target_type]}
-                    {a.classes?.name ? ` (${a.classes.name})` : ''}
-                    {a.academic_levels?.name ? ` (${a.academic_levels.name})` : ''}
-                    {a.image_path ? ' • 📷 Photo jointe' : ''}
-                  </Text>
-                  <Text style={Typography.body}>{a.description}</Text>
+      {tab === 'announcements' &&
+        (annPager.loading && annPager.items.length === 0 ? (
+          <LoadingScreen message="Chargement des annonces..." />
+        ) : (
+          <FlatList
+            data={annPager.items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.content}
+            refreshing={annPager.refreshing}
+            onRefresh={annPager.refresh}
+            onEndReached={annPager.loadMore}
+            onEndReachedThreshold={0.4}
+            ListHeaderComponent={
+              <PrimaryButton
+                title="Publier une annonce / nouveauté"
+                icon="megaphone-outline"
+                onPress={() => void openAnnForm()}
+              />
+            }
+            ListEmptyComponent={<EmptyState title="Aucune annonce" />}
+            ListFooterComponent={
+              <PaginatedFooter
+                loadingMore={annPager.loadingMore}
+                hasMore={annPager.hasMore}
+                itemCount={annPager.items.length}
+              />
+            }
+            renderItem={({ item: a }) => (
+              <Card style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.title, { flex: 1 }]}>{a.title}</Text>
+                  <StatusBadge
+                    label={a.status === 'publie' ? 'Publiée' : a.status === 'archive' ? 'Archivée' : 'Brouillon'}
+                    tone={a.status === 'publie' ? 'success' : a.status === 'archive' ? 'neutral' : 'warning'}
+                  />
+                </View>
+                <Text style={Typography.caption}>
+                  Cible : {TARGET_TYPE_LABELS[a.target_type]}
+                  {a.classes?.name ? ` (${a.classes.name})` : ''}
+                  {a.academic_levels?.name ? ` (${a.academic_levels.name})` : ''}
+                  {a.image_path ? ' • 📷 Photo jointe' : ''}
+                </Text>
+                <Text style={Typography.body}>{a.description}</Text>
 
-                  {a.attachment_path ? (
+                {a.attachment_path ? (
+                  <TouchableOpacity
+                    onPress={() =>
+                      openOrDownloadPrivateFile('announcement-images', a.attachment_path!, a.attachment_name ?? undefined)
+                    }
+                  >
+                    <Text style={styles.attachLink}>📎 {a.attachment_name ?? 'Pièce jointe'}</Text>
+                  </TouchableOpacity>
+                ) : null}
+
+                <View style={styles.actionsRow}>
+                  <TouchableOpacity style={styles.chip} onPress={() => void openAnnForm(a)}>
+                    <Text style={styles.chipText}>Modifier</Text>
+                  </TouchableOpacity>
+                  {a.status !== 'publie' ? (
                     <TouchableOpacity
-                      onPress={() =>
-                        openOrDownloadPrivateFile('announcement-images', a.attachment_path!, a.attachment_name ?? undefined)
-                      }
-                    >
-                      <Text style={styles.attachLink}>📎 {a.attachment_name ?? 'Pièce jointe'}</Text>
-                    </TouchableOpacity>
-                  ) : null}
-
-                  <View style={styles.actionsRow}>
-                    <TouchableOpacity style={styles.chip} onPress={() => openAnnForm(a)}>
-                      <Text style={styles.chipText}>Modifier</Text>
-                    </TouchableOpacity>
-                    {a.status !== 'publie' ? (
-                      <TouchableOpacity
-                        style={styles.chip}
-                        onPress={async () => {
-                          try {
-                            await adminService.updateAnnouncementStatus(a.id, 'publie');
-                            await loadData();
-                          } catch (err) {
-                            Alert.alert('Erreur', err instanceof Error ? err.message : 'Action impossible.');
-                          }
-                        }}
-                      >
-                        <Text style={styles.chipText}>Publier</Text>
-                      </TouchableOpacity>
-                    ) : (
-                      <TouchableOpacity
-                        style={styles.chip}
-                        onPress={async () => {
-                          try {
-                            await adminService.updateAnnouncementStatus(a.id, 'brouillon');
-                            await loadData();
-                          } catch (err) {
-                            Alert.alert('Erreur', err instanceof Error ? err.message : 'Action impossible.');
-                          }
-                        }}
-                      >
-                        <Text style={styles.chipText}>Dépublier</Text>
-                      </TouchableOpacity>
-                    )}
-                    {a.status !== 'archive' ? (
-                      <TouchableOpacity
-                        style={styles.chip}
-                        onPress={async () => {
-                          try {
-                            await adminService.updateAnnouncementStatus(a.id, 'archive');
-                            await loadData();
-                          } catch (err) {
-                            Alert.alert('Erreur', err instanceof Error ? err.message : 'Action impossible.');
-                          }
-                        }}
-                      >
-                        <Text style={styles.chipText}>Archiver</Text>
-                      </TouchableOpacity>
-                    ) : null}
-                  </View>
-                </Card>
-              ))
-            )}
-          </>
-        )}
-
-        {tab === 'calendar' && (
-          <>
-            <PrimaryButton title="Ajouter un événement" icon="calendar-outline" onPress={() => setEvModal(true)} />
-            {events.length === 0 ? (
-              <EmptyState title="Aucun événement planifié" />
-            ) : (
-              events.map((ev) => (
-                <Card key={ev.id} style={styles.card}>
-                  <View style={styles.rowBetween}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.title}>{ev.title}</Text>
-                      <Text style={Typography.caption}>
-                        {formatDateFr(ev.event_date)} • {EVENT_TYPE_LABELS[ev.event_type]}
-                      </Text>
-                    </View>
-                    <TouchableOpacity
+                      style={styles.chip}
                       onPress={async () => {
                         try {
-                          await adminService.deleteSchoolEvent(ev.id);
-                          await loadData();
+                          await adminService.updateAnnouncementStatus(a.id, 'publie');
+                          await annPager.refresh();
                         } catch (err) {
-                          Alert.alert('Erreur', err instanceof Error ? err.message : 'Suppression impossible.');
+                          Alert.alert('Erreur', err instanceof Error ? err.message : 'Action impossible.');
                         }
                       }}
                     >
-                      <Ionicons name="trash-outline" size={20} color={Colors.danger} />
+                      <Text style={styles.chipText}>Publier</Text>
                     </TouchableOpacity>
-                  </View>
-                  {ev.description ? <Text style={Typography.body}>{ev.description}</Text> : null}
-                </Card>
-              ))
+                  ) : (
+                    <TouchableOpacity
+                      style={styles.chip}
+                      onPress={async () => {
+                        try {
+                          await adminService.updateAnnouncementStatus(a.id, 'brouillon');
+                          await annPager.refresh();
+                        } catch (err) {
+                          Alert.alert('Erreur', err instanceof Error ? err.message : 'Action impossible.');
+                        }
+                      }}
+                    >
+                      <Text style={styles.chipText}>Dépublier</Text>
+                    </TouchableOpacity>
+                  )}
+                  {a.status !== 'archive' ? (
+                    <TouchableOpacity
+                      style={styles.chip}
+                      onPress={async () => {
+                        try {
+                          await adminService.updateAnnouncementStatus(a.id, 'archive');
+                          await annPager.refresh();
+                        } catch (err) {
+                          Alert.alert('Erreur', err instanceof Error ? err.message : 'Action impossible.');
+                        }
+                      }}
+                    >
+                      <Text style={styles.chipText}>Archiver</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              </Card>
             )}
-          </>
-        )}
+          />
+        ))}
 
-        {tab === 'info' && (
+      {tab === 'calendar' &&
+        (eventPager.loading && eventPager.items.length === 0 ? (
+          <LoadingScreen message="Chargement du calendrier..." />
+        ) : (
+          <FlatList
+            data={eventPager.items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.content}
+            refreshing={eventPager.refreshing}
+            onRefresh={eventPager.refresh}
+            onEndReached={eventPager.loadMore}
+            onEndReachedThreshold={0.4}
+            ListHeaderComponent={
+              <PrimaryButton
+                title="Ajouter un événement"
+                icon="calendar-outline"
+                onPress={() => void openEventForm()}
+              />
+            }
+            ListEmptyComponent={<EmptyState title="Aucun événement planifié" />}
+            ListFooterComponent={
+              <PaginatedFooter
+                loadingMore={eventPager.loadingMore}
+                hasMore={eventPager.hasMore}
+                itemCount={eventPager.items.length}
+              />
+            }
+            renderItem={({ item: ev }) => (
+              <Card style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.title}>{ev.title}</Text>
+                    <Text style={Typography.caption}>
+                      {formatDateFr(ev.event_date)} • {EVENT_TYPE_LABELS[ev.event_type]}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={async () => {
+                      try {
+                        await adminService.deleteSchoolEvent(ev.id);
+                        await eventPager.refresh();
+                      } catch (err) {
+                        Alert.alert('Erreur', err instanceof Error ? err.message : 'Suppression impossible.');
+                      }
+                    }}
+                  >
+                    <Ionicons name="trash-outline" size={20} color={Colors.danger} />
+                  </TouchableOpacity>
+                </View>
+                {ev.description ? <Text style={Typography.body}>{ev.description}</Text> : null}
+              </Card>
+            )}
+          />
+        ))}
+
+      {tab === 'info' && (
+        <ScrollView
+          contentContainerStyle={styles.content}
+          refreshControl={
+            <RefreshControl refreshing={loading} onRefresh={() => void loadSchoolInfo(true)} colors={[Colors.primary]} />
+          }
+        >
           <Card style={styles.card}>
             <Text style={Typography.title}>Page Contact de l’école</Text>
             <Text style={Typography.caption}>
@@ -391,8 +482,8 @@ export default function AdminCommunicationScreen() {
             <FormField label="Lien portail Massar" value={massarUrl} onChangeText={setMassarUrl} autoCapitalize="none" />
             <PrimaryButton title="Enregistrer les coordonnées" icon="save-outline" onPress={handleSaveSchoolInfo} loading={saving} />
           </Card>
-        )}
-      </ScrollView>
+        </ScrollView>
+      )}
 
       <AppModal
         visible={annModal}

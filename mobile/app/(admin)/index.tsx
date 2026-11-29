@@ -32,16 +32,17 @@ export default function AdminDashboardScreen() {
   const loadData = useCallback(async () => {
     setRefreshing(true);
     try {
+      const today = new Date().toISOString().slice(0, 10);
       const [st, hw, ann, ev] = await Promise.all([
         adminService.getDashboardStats(),
         adminService.getRecentHomework(4),
-        sharedService.getAnnouncements(),
-        sharedService.getSchoolEvents(),
+        sharedService.getAnnouncements(4),
+        sharedService.getSchoolEvents({ limit: 4, fromDate: today }),
       ]);
       setStats(st);
       setRecentHomework(hw as unknown as typeof recentHomework);
-      setAnnouncements(ann.slice(0, 4));
-      setEvents(ev.filter((e) => e.event_date >= new Date().toISOString().slice(0, 10)).slice(0, 4));
+      setAnnouncements(ann);
+      setEvents(ev);
     } catch {
       // Errors handled gracefully
     } finally {

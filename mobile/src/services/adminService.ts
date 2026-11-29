@@ -1,5 +1,13 @@
 import { getSupabaseConfig, supabase } from '../lib/supabase';
-import { CACHE_KEYS, invalidateCacheKey } from '../lib/cache';
+import {
+  CACHE_KEYS,
+  dedupFetch,
+  getCached,
+  invalidateCacheKey,
+  invalidateCachePrefix,
+  setCached,
+} from '../lib/cache';
+import { PaginatedResult } from '../lib/usePaginatedList';
 import {
   AcademicLevel,
   AdminDashboardStats,
@@ -20,6 +28,20 @@ import {
   TimetableEntry,
   UserRole,
 } from '../types/database';
+
+const PROFILE_COLUMNS = 'id, username, full_name, role, phone, avatar_path, is_active, created_at';
+const STUDENT_COLUMNS =
+  'id, student_number, massar_code, full_name, date_of_birth, gender, class_id, academic_level_id, is_archived, created_at, classes(id, name, school_year), academic_levels(id, name, level_number)';
+const LINK_COLUMNS =
+  'id, parent_id, student_id, relationship, created_at, profiles:parent_id(id, username, full_name, phone, is_active), students(id, full_name, student_number, class_id)';
+const ASSIGNMENT_COLUMNS =
+  'id, teacher_id, subject_id, class_id, teachers(id, profiles(full_name)), subjects(id, name), classes(id, name, academic_level_id)';
+const TIMETABLE_COLUMNS =
+  'id, class_id, subject_id, teacher_id, day_of_week, start_time, end_time, room, created_at, classes(id, name), subjects(id, name), teachers(id, profiles(full_name))';
+
+function sanitizeSearchTerm(search?: string): string {
+  return (search ?? '').replace(/[,()%_\\]/g, ' ').trim();
+}
 
 async function callAdminUsersFunction(body: Record<string, unknown>) {
   const { url, anonKey } = getSupabaseConfig();
@@ -46,9 +68,11 @@ async function callAdminUsersFunction(body: Record<string, unknown>) {
 
 export const adminService = {
   async getDashboardStats(): Promise<AdminDashboardStats> {
-    const { data, error } = await supabase.rpc('get_admin_dashboard_stats');
-    if (error) throw new Error(error.message);
-    return data as AdminDashboardStats;
+    return dedupFetch(CACHE_KEYS.adminDashboardStats, async () => {
+      const { data, error } = await supabase.rpc('get_admin_dashboard_stats');
+      if (error) throw new Error(error.message);
+      return setCached(CACHE_KEYS.adminDashboardStats, data as AdminDashboardStats);
+    });
   },
 
   async getRecentHomework(limit = 5) {
@@ -62,21 +86,46 @@ export const adminService = {
   },
 
   async getAcademicLevels(): Promise<AcademicLevel[]> {
-    const { data, error } = await supabase
-      .from('academic_levels')
-      .select('*')
-      .order('level_number');
-    if (error) throw new Error(error.message);
-    return (data as AcademicLevel[]) ?? [];
+    const cached = getCached<AcademicLevel[]>(CACHE_KEYS.adminLevels);
+    if (cached) return cached;
+    return dedupFetch(CACHE_KEYS.adminLevels, async () => {
+      const { data, error } = await supabase
+        .from('academic_levels')
+        .select('id, name, level_number')
+        .order('level_number');
+      if (error) throw new Error(error.message);
+      return setCached(CACHE_KEYS.adminLevels, (data as AcademicLevel[]) ?? []);
+    });
   },
 
   // --- Users (Parents, Teachers, Admins) ---
   async getProfiles(role?: UserRole): Promise<Profile[]> {
-    let query = supabase.from('profiles').select('*').order('created_at', { ascending: false });
+    let query = supabase.from('profiles').select(PROFILE_COLUMNS).order('created_at', { ascending: false });
     if (role) query = query.eq('role', role);
     const { data, error } = await query;
     if (error) throw new Error(error.message);
     return (data as Profile[]) ?? [];
+  },
+
+  async getProfilesPage(
+    role: UserRole,
+    { offset = 0, limit = 25, search }: { offset?: number; limit?: number; search?: string } = {}
+  ): Promise<PaginatedResult<Profile>> {
+    const q = sanitizeSearchTerm(search);
+    let query = supabase
+      .from('profiles')
+      .select(PROFILE_COLUMNS)
+      .eq('role', role)
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit);
+    if (q) {
+      query = query.or(`full_name.ilike.%${q}%,username.ilike.%${q}%`);
+    }
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    const rows = (data as Profile[]) ?? [];
+    const hasMore = rows.length > limit;
+    return { items: hasMore ? rows.slice(0, limit) : rows, hasMore };
   },
 
   async createUser(input: {
@@ -88,7 +137,9 @@ export const adminService = {
     specialty?: string;
     recovery_email?: string;
   }) {
-    return callAdminUsersFunction({ action: 'create_user', ...input });
+    const res = await callAdminUsersFunction({ action: 'create_user', ...input });
+    invalidateCachePrefix('admin:');
+    return res;
   },
 
   async updateUser(input: {
@@ -98,42 +149,136 @@ export const adminService = {
     phone?: string;
     specialty?: string;
   }) {
-    return callAdminUsersFunction({ action: 'update_user', ...input });
+    const res = await callAdminUsersFunction({ action: 'update_user', ...input });
+    invalidateCachePrefix('admin:');
+    return res;
   },
 
   async resetUserPassword(userId: string, newPassword: string) {
-    return callAdminUsersFunction({
+    const res = await callAdminUsersFunction({
       action: 'reset_password',
       user_id: userId,
       new_password: newPassword,
     });
+    invalidateCacheKey(CACHE_KEYS.adminDashboardStats);
+    return res;
   },
 
   async toggleUserActive(userId: string, isActive: boolean) {
-    return callAdminUsersFunction({
+    const res = await callAdminUsersFunction({
       action: 'toggle_active',
       user_id: userId,
       is_active: isActive,
     });
+    invalidateCachePrefix('admin:');
+    return res;
   },
 
   async getPasswordResetRequests(): Promise<PasswordResetRequest[]> {
     const { data, error } = await supabase
       .from('password_reset_requests')
-      .select('*, profiles:user_id(full_name, role, username)')
+      .select('id, user_id, username, status, created_at, resolved_at, profiles:user_id(full_name, role, username)')
       .order('created_at', { ascending: false });
     if (error) throw new Error(error.message);
-    return (data as PasswordResetRequest[]) ?? [];
+    return (data as unknown as PasswordResetRequest[]) ?? [];
+  },
+
+  async getPasswordResetRequestsPage({
+    offset = 0,
+    limit = 20,
+    search,
+  }: { offset?: number; limit?: number; search?: string } = {}): Promise<
+    PaginatedResult<PasswordResetRequest>
+  > {
+    const q = sanitizeSearchTerm(search);
+    let query = supabase
+      .from('password_reset_requests')
+      .select('id, user_id, username, status, created_at, resolved_at, profiles:user_id(full_name, role, username)')
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit);
+    if (q) {
+      query = query.ilike('username', `%${q}%`);
+    }
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    const rows = (data as unknown as PasswordResetRequest[]) ?? [];
+    const hasMore = rows.length > limit;
+    return { items: hasMore ? rows.slice(0, limit) : rows, hasMore };
+  },
+
+  async getPendingResetCount(): Promise<number> {
+    const { count, error } = await supabase
+      .from('password_reset_requests')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'en_attente');
+    if (error) throw new Error(error.message);
+    return count ?? 0;
   },
 
   // --- Students & Parent-Student links (students do not require login accounts) ---
   async getStudents(includeArchived = false): Promise<Student[]> {
-    let query = supabase
-      .from('students')
-      .select('*, classes(id, name, school_year), academic_levels(id, name, level_number)')
-      .order('full_name');
+    let query = supabase.from('students').select(STUDENT_COLUMNS).order('full_name');
     if (!includeArchived) query = query.eq('is_archived', false);
     const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    return (data as unknown as Student[]) ?? [];
+  },
+
+  async getStudentsPage({
+    offset = 0,
+    limit = 25,
+    includeArchived = true,
+    classId,
+    search,
+  }: {
+    offset?: number;
+    limit?: number;
+    includeArchived?: boolean;
+    classId?: string;
+    search?: string;
+  } = {}): Promise<PaginatedResult<Student>> {
+    const q = sanitizeSearchTerm(search);
+    let query = supabase
+      .from('students')
+      .select(STUDENT_COLUMNS)
+      .order('full_name')
+      .range(offset, offset + limit);
+    if (!includeArchived) query = query.eq('is_archived', false);
+    if (classId && classId !== 'all') query = query.eq('class_id', classId);
+    if (q) {
+      query = query.or(`full_name.ilike.%${q}%,student_number.ilike.%${q}%,massar_code.ilike.%${q}%`);
+    }
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    const rows = (data as unknown as Student[]) ?? [];
+    const hasMore = rows.length > limit;
+    return { items: hasMore ? rows.slice(0, limit) : rows, hasMore };
+  },
+
+  async getClassStudentCounts(): Promise<Record<string, number>> {
+    const cached = getCached<Record<string, number>>(CACHE_KEYS.adminClassCounts);
+    if (cached) return cached;
+    return dedupFetch(CACHE_KEYS.adminClassCounts, async () => {
+      const { data, error } = await supabase
+        .from('students')
+        .select('class_id')
+        .eq('is_archived', false);
+      if (error) throw new Error(error.message);
+      const counts: Record<string, number> = {};
+      for (const row of (data as { class_id: string | null }[]) ?? []) {
+        if (row.class_id) counts[row.class_id] = (counts[row.class_id] ?? 0) + 1;
+      }
+      return setCached(CACHE_KEYS.adminClassCounts, counts);
+    });
+  },
+
+  async getClassRoster(classId: string): Promise<Student[]> {
+    const { data, error } = await supabase
+      .from('students')
+      .select('id, full_name, student_number, massar_code, date_of_birth, gender, class_id, academic_level_id, is_archived, created_at')
+      .eq('class_id', classId)
+      .eq('is_archived', false)
+      .order('full_name');
     if (error) throw new Error(error.message);
     return (data as Student[]) ?? [];
   },
@@ -158,10 +303,14 @@ export const adminService = {
         .select()
         .single();
       if (error) throw new Error(error.message);
+      invalidateCacheKey(CACHE_KEYS.adminClassCounts);
+      invalidateCacheKey(CACHE_KEYS.adminDashboardStats);
       return data as Student;
     }
     const { data, error } = await supabase.from('students').insert(input).select().single();
     if (error) throw new Error(error.message);
+    invalidateCacheKey(CACHE_KEYS.adminClassCounts);
+    invalidateCacheKey(CACHE_KEYS.adminDashboardStats);
     return data as Student;
   },
 
@@ -171,17 +320,41 @@ export const adminService = {
       .update({ is_archived: archived })
       .eq('id', studentId);
     if (error) throw new Error(error.message);
+    invalidateCacheKey(CACHE_KEYS.adminClassCounts);
+    invalidateCacheKey(CACHE_KEYS.adminDashboardStats);
   },
 
   async getParentStudentLinks(studentId?: string): Promise<ParentStudentLink[]> {
     let query = supabase
       .from('parent_students')
-      .select('*, profiles:parent_id(id, username, full_name, phone, is_active), students(id, full_name, student_number, class_id)')
+      .select(LINK_COLUMNS)
       .order('created_at', { ascending: false });
     if (studentId) query = query.eq('student_id', studentId);
     const { data, error } = await query;
     if (error) throw new Error(error.message);
-    return (data as ParentStudentLink[]) ?? [];
+    return (data as unknown as ParentStudentLink[]) ?? [];
+  },
+
+  async getLinksForStudentIds(studentIds: string[]): Promise<ParentStudentLink[]> {
+    if (studentIds.length === 0) return [];
+    const { data, error } = await supabase
+      .from('parent_students')
+      .select(LINK_COLUMNS)
+      .in('student_id', studentIds)
+      .order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    return (data as unknown as ParentStudentLink[]) ?? [];
+  },
+
+  async getLinksForParentIds(parentIds: string[]): Promise<ParentStudentLink[]> {
+    if (parentIds.length === 0) return [];
+    const { data, error } = await supabase
+      .from('parent_students')
+      .select(LINK_COLUMNS)
+      .in('parent_id', parentIds)
+      .order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    return (data as unknown as ParentStudentLink[]) ?? [];
   },
 
   async linkParentStudent(
@@ -204,12 +377,13 @@ export const adminService = {
     const [gradesRes, attendanceRes] = await Promise.all([
       supabase
         .from('grades')
-        .select('*, evaluations(title, evaluation_date, max_score), subjects(name)')
+        .select('id, grade, comment, created_at, evaluations(title, evaluation_date, max_score), subjects(name)')
         .eq('student_id', studentId)
-        .order('created_at', { ascending: false }),
+        .order('created_at', { ascending: false })
+        .limit(25),
       supabase
         .from('attendance')
-        .select('*')
+        .select('id, attendance_date, status, comment')
         .eq('student_id', studentId)
         .order('attendance_date', { ascending: false })
         .limit(30),
@@ -224,12 +398,16 @@ export const adminService = {
 
   // --- Classes, Subjects, Teachers, Assignments & Timetable ---
   async getClasses(): Promise<SchoolClass[]> {
-    const { data, error } = await supabase
-      .from('classes')
-      .select('*, academic_levels(id, name, level_number)')
-      .order('name');
-    if (error) throw new Error(error.message);
-    return (data as SchoolClass[]) ?? [];
+    const cached = getCached<SchoolClass[]>(CACHE_KEYS.adminClasses);
+    if (cached) return cached;
+    return dedupFetch(CACHE_KEYS.adminClasses, async () => {
+      const { data, error } = await supabase
+        .from('classes')
+        .select('id, name, academic_level_id, school_year, capacity, created_at, academic_levels(id, name, level_number)')
+        .order('name');
+      if (error) throw new Error(error.message);
+      return setCached(CACHE_KEYS.adminClasses, (data as unknown as SchoolClass[]) ?? []);
+    });
   },
 
   async saveClass(input: {
@@ -243,57 +421,125 @@ export const adminService = {
       const { id, ...rest } = input;
       const { error } = await supabase.from('classes').update(rest).eq('id', id);
       if (error) throw new Error(error.message);
+      invalidateCacheKey(CACHE_KEYS.adminClasses);
+      invalidateCacheKey(CACHE_KEYS.adminDashboardStats);
       return;
     }
     const { error } = await supabase.from('classes').insert(input);
     if (error) throw new Error(error.message);
+    invalidateCacheKey(CACHE_KEYS.adminClasses);
+    invalidateCacheKey(CACHE_KEYS.adminDashboardStats);
   },
 
   async deleteClass(id: string) {
     const { error } = await supabase.from('classes').delete().eq('id', id);
     if (error) throw new Error(error.message);
+    invalidateCacheKey(CACHE_KEYS.adminClasses);
+    invalidateCacheKey(CACHE_KEYS.adminDashboardStats);
   },
 
   async getSubjects(): Promise<Subject[]> {
-    const { data, error } = await supabase
-      .from('subjects')
-      .select('*, academic_levels(id, name, level_number)')
-      .order('name');
-    if (error) throw new Error(error.message);
-    return (data as Subject[]) ?? [];
+    const cached = getCached<Subject[]>(CACHE_KEYS.adminSubjects);
+    if (cached) return cached;
+    return dedupFetch(CACHE_KEYS.adminSubjects, async () => {
+      const { data, error } = await supabase
+        .from('subjects')
+        .select('id, name, academic_level_id, code, academic_levels(id, name, level_number)')
+        .order('name');
+      if (error) throw new Error(error.message);
+      return setCached(CACHE_KEYS.adminSubjects, (data as unknown as Subject[]) ?? []);
+    });
   },
 
   async createSubject(input: { name: string; academic_level_id: string; code?: string }) {
     const { error } = await supabase.from('subjects').insert(input);
     if (error) throw new Error(error.message);
+    invalidateCacheKey(CACHE_KEYS.adminSubjects);
   },
 
   async updateSubject(input: { id: string; name: string; academic_level_id: string; code?: string }) {
     const { id, ...rest } = input;
     const { error } = await supabase.from('subjects').update(rest).eq('id', id);
     if (error) throw new Error(error.message);
+    invalidateCacheKey(CACHE_KEYS.adminSubjects);
   },
 
   async deleteSubject(id: string) {
     const { error } = await supabase.from('subjects').delete().eq('id', id);
     if (error) throw new Error(error.message);
+    invalidateCacheKey(CACHE_KEYS.adminSubjects);
   },
 
   async getTeachers(): Promise<Teacher[]> {
-    const { data, error } = await supabase
-      .from('teachers')
-      .select('*, profiles(id, username, full_name, phone, is_active)')
-      .order('created_at', { ascending: false });
-    if (error) throw new Error(error.message);
-    return (data as Teacher[]) ?? [];
+    const cached = getCached<Teacher[]>(CACHE_KEYS.adminTeachers);
+    if (cached) return cached;
+    return dedupFetch(CACHE_KEYS.adminTeachers, async () => {
+      const { data, error } = await supabase
+        .from('teachers')
+        .select('id, profile_id, phone, specialty, created_at, profiles(id, username, full_name, phone, is_active)')
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return setCached(CACHE_KEYS.adminTeachers, (data as unknown as Teacher[]) ?? []);
+    });
   },
 
-  async getTeacherAssignments(): Promise<TeacherAssignment[]> {
+  async getTeachersPage({
+    offset = 0,
+    limit = 25,
+    search,
+  }: { offset?: number; limit?: number; search?: string } = {}): Promise<PaginatedResult<Teacher>> {
+    const q = sanitizeSearchTerm(search);
+    const selectStr = q
+      ? 'id, profile_id, phone, specialty, created_at, profiles!inner(id, username, full_name, phone, is_active)'
+      : 'id, profile_id, phone, specialty, created_at, profiles(id, username, full_name, phone, is_active)';
+    let query = supabase
+      .from('teachers')
+      .select(selectStr)
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit);
+    if (q) {
+      query = query.or(`full_name.ilike.%${q}%,username.ilike.%${q}%`, { referencedTable: 'profiles' });
+    }
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    const rows = (data as unknown as Teacher[]) ?? [];
+    const hasMore = rows.length > limit;
+    return { items: hasMore ? rows.slice(0, limit) : rows, hasMore };
+  },
+
+  async getTeacherAssignments(classId?: string): Promise<TeacherAssignment[]> {
+    let query = supabase.from('teacher_assignments').select(ASSIGNMENT_COLUMNS);
+    if (classId && classId !== 'all') query = query.eq('class_id', classId);
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    return (data as unknown as TeacherAssignment[]) ?? [];
+  },
+
+  async getAssignmentsForTeacherIds(teacherIds: string[]): Promise<TeacherAssignment[]> {
+    if (teacherIds.length === 0) return [];
     const { data, error } = await supabase
       .from('teacher_assignments')
-      .select('*, teachers(id, profiles(full_name)), subjects(id, name), classes(id, name, academic_level_id)');
+      .select(ASSIGNMENT_COLUMNS)
+      .in('teacher_id', teacherIds);
     if (error) throw new Error(error.message);
-    return (data as TeacherAssignment[]) ?? [];
+    return (data as unknown as TeacherAssignment[]) ?? [];
+  },
+
+  async getTeacherAssignmentsPage({
+    offset = 0,
+    limit = 25,
+    classId,
+  }: { offset?: number; limit?: number; classId?: string } = {}): Promise<PaginatedResult<TeacherAssignment>> {
+    let query = supabase
+      .from('teacher_assignments')
+      .select(ASSIGNMENT_COLUMNS)
+      .range(offset, offset + limit);
+    if (classId && classId !== 'all') query = query.eq('class_id', classId);
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    const rows = (data as unknown as TeacherAssignment[]) ?? [];
+    const hasMore = rows.length > limit;
+    return { items: hasMore ? rows.slice(0, limit) : rows, hasMore };
   },
 
   async createTeacherAssignment(teacherId: string, subjectId: string, classId: string) {
@@ -311,11 +557,30 @@ export const adminService = {
   async getTimetableEntries(): Promise<TimetableEntry[]> {
     const { data, error } = await supabase
       .from('timetable_entries')
-      .select('*, classes(id, name), subjects(id, name), teachers(id, profiles(full_name))')
+      .select(TIMETABLE_COLUMNS)
       .order('day_of_week', { ascending: true })
       .order('start_time', { ascending: true });
     if (error) throw new Error(error.message);
-    return (data as TimetableEntry[]) ?? [];
+    return (data as unknown as TimetableEntry[]) ?? [];
+  },
+
+  async getTimetableEntriesPage({
+    offset = 0,
+    limit = 25,
+    classId,
+  }: { offset?: number; limit?: number; classId?: string } = {}): Promise<PaginatedResult<TimetableEntry>> {
+    let query = supabase
+      .from('timetable_entries')
+      .select(TIMETABLE_COLUMNS)
+      .order('day_of_week', { ascending: true })
+      .order('start_time', { ascending: true })
+      .range(offset, offset + limit);
+    if (classId && classId !== 'all') query = query.eq('class_id', classId);
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    const rows = (data as unknown as TimetableEntry[]) ?? [];
+    const hasMore = rows.length > limit;
+    return { items: hasMore ? rows.slice(0, limit) : rows, hasMore };
   },
 
   async createTimetableEntry(input: {

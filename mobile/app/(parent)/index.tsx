@@ -6,8 +6,7 @@ import { useAuth } from '../../src/lib/auth';
 import { useParent } from '../../src/lib/parentContext';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
 import { CACHE_KEYS, getCached } from '../../src/lib/cache';
-import { parentService } from '../../src/services/parentService';
-import { sharedService } from '../../src/services/sharedService';
+import { ParentDashboardSummary, parentService } from '../../src/services/parentService';
 import { SUBMISSION_STATUS_LABELS, formatDateFr } from '../../src/lib/format';
 import { Colors, Radius, Spacing, Typography } from '../../src/lib/theme';
 import {
@@ -17,26 +16,20 @@ import {
   SectionHeader,
   StatusBadge,
 } from '../../src/components/UI';
-import {
-  Announcement,
-  AttendanceRecord,
-  GradeRecord,
-  Homework,
-  HomeworkSubmission,
-  TeacherRequest,
-} from '../../src/types/database';
 
 export default function ParentDashboardScreen() {
   const { profile } = useAuth();
   const { selectedChild, loading: childrenLoading, refreshChildren } = useParent();
   const router = useRouter();
 
-  const [homework, setHomework] = useState<Homework[]>([]);
-  const [submissions, setSubmissions] = useState<Record<string, HomeworkSubmission>>({});
-  const [grades, setGrades] = useState<GradeRecord[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
-  const [requests, setRequests] = useState<TeacherRequest[]>([]);
-  const [news, setNews] = useState<Announcement[]>([]);
+  const [summary, setSummary] = useState<ParentDashboardSummary>({
+    homework: [],
+    submissionsByHomework: {},
+    grades: [],
+    attendanceCounts: { present: 0, absent: 0, en_retard: 0 },
+    pendingRequestsCount: 0,
+    news: [],
+  });
   const [refreshing, setRefreshing] = useState(false);
 
   const studentId = selectedChild?.student.id;
@@ -44,43 +37,16 @@ export default function ParentDashboardScreen() {
 
   const loadDashboard = useCallback(async () => {
     if (!studentId) return;
-    const cachedHw = classId
-      ? getCached<{ homework: Homework[]; submissionsByHomework: Record<string, HomeworkSubmission> }>(
-          CACHE_KEYS.childHomework(classId, studentId)
-        )
-      : undefined;
-    const cachedGr = getCached<GradeRecord[]>(CACHE_KEYS.childGrades(studentId));
-    const cachedAtt = getCached<AttendanceRecord[]>(CACHE_KEYS.childAttendance(studentId));
-    const cachedReq = getCached<TeacherRequest[]>(CACHE_KEYS.childRequests(studentId));
-    const cachedNews = getCached<Announcement[]>(CACHE_KEYS.publishedNews);
-
-    if (cachedHw) {
-      setHomework(cachedHw.homework);
-      setSubmissions(cachedHw.submissionsByHomework);
+    const cacheKey = CACHE_KEYS.parentDashboardSummary(classId ?? 'none', studentId);
+    const cached = getCached<ParentDashboardSummary>(cacheKey);
+    if (cached) {
+      setSummary(cached);
+    } else {
+      setRefreshing(true);
     }
-    if (cachedGr) setGrades(cachedGr);
-    if (cachedAtt) setAttendance(cachedAtt);
-    if (cachedReq) setRequests(cachedReq);
-    if (cachedNews) setNews(cachedNews.slice(0, 3));
-
-    const hasAllCached = Boolean(cachedGr && cachedAtt && cachedReq && cachedNews);
-    if (!hasAllCached) setRefreshing(true);
     try {
-      const [hwData, gr, att, reqs, ann] = await Promise.all([
-        classId
-          ? parentService.getChildHomework(classId, studentId)
-          : Promise.resolve({ homework: [], submissionsByHomework: {} }),
-        parentService.getChildGrades(studentId),
-        parentService.getChildAttendance(studentId),
-        parentService.getChildTeacherRequests(studentId),
-        sharedService.getPublishedNews(),
-      ]);
-      setHomework(hwData.homework);
-      setSubmissions(hwData.submissionsByHomework);
-      setGrades(gr);
-      setAttendance(att);
-      setRequests(reqs);
-      setNews(ann.slice(0, 3));
+      const data = await parentService.getDashboardSummary(studentId, classId);
+      setSummary(data);
     } finally {
       setRefreshing(false);
     }
@@ -93,10 +59,17 @@ export default function ParentDashboardScreen() {
   }
 
   const st = selectedChild?.student;
-  const absencesCount = attendance.filter((a) => a.status === 'absent').length;
-  const lateCount = attendance.filter((a) => a.status === 'en_retard').length;
-  const presentCount = attendance.filter((a) => a.status === 'present').length;
-  const pendingReqs = requests.filter((r) => r.status === 'en_attente').length;
+  const {
+    homework,
+    submissionsByHomework: submissions,
+    grades,
+    attendanceCounts,
+    pendingRequestsCount: pendingReqs,
+    news,
+  } = summary;
+  const absencesCount = attendanceCounts.absent;
+  const lateCount = attendanceCounts.en_retard;
+  const presentCount = attendanceCounts.present;
 
   return (
     <ScrollView

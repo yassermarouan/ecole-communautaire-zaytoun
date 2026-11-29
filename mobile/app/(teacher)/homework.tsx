@@ -1,8 +1,7 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
-  RefreshControl,
-  ScrollView,
+  FlatList,
   StyleSheet,
   Switch,
   Text,
@@ -10,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useAuth } from '../../src/lib/auth';
-import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
 import { teacherService } from '../../src/services/teacherService';
 import {
   PickedFile,
@@ -30,6 +29,8 @@ import {
   Card,
   EmptyState,
   FormField,
+  LoadingScreen,
+  PaginatedFooter,
   PrimaryButton,
   SelectField,
   StatusBadge,
@@ -48,8 +49,6 @@ export default function TeacherHomeworkScreen() {
   const { profile } = useAuth();
   const [teacher, setTeacher] = useState<Teacher | null>(null);
   const [assignments, setAssignments] = useState<TeacherAssignment[]>([]);
-  const [homeworkList, setHomeworkList] = useState<Homework[]>([]);
-  const [loading, setLoading] = useState(false);
 
   // Form Modal
   const [formOpen, setFormOpen] = useState(false);
@@ -78,42 +77,67 @@ export default function TeacherHomeworkScreen() {
 
   const profileId = profile?.id;
 
-  const loadData = useCallback(async () => {
+  useEffect(() => {
     if (!profileId) return;
-    setLoading(true);
-    try {
-      const t = await teacherService.getMyTeacherRecord(profileId);
-      setTeacher(t);
-      const [ass, hw] = await Promise.all([
-        teacherService.getMyAssignments(t.id),
-        teacherService.getMyHomework(t.id),
-      ]);
-      setAssignments(ass);
-      setHomeworkList(hw);
-    } catch (err) {
-      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
-    } finally {
-      setLoading(false);
-    }
+    let active = true;
+    teacherService
+      .getMyTeacherRecord(profileId)
+      .then(async (t) => {
+        if (!active) return;
+        setTeacher(t);
+        const ass = await teacherService.getMyAssignments(t.id);
+        if (active) setAssignments(ass);
+      })
+      .catch((err) => {
+        if (active) Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+      });
+    return () => {
+      active = false;
+    };
   }, [profileId]);
 
-  useAsyncLoad(loadData);
+  const teacherId = teacher?.id;
 
-  const openForm = (hw?: Homework) => {
+  const {
+    items: homeworkList,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    refresh,
+    loadMore,
+  } = usePaginatedList<Homework>({
+    pageSize: 15,
+    enabled: Boolean(teacherId),
+    deps: [teacherId],
+    fetcher: useCallback(
+      ({ offset, limit }) =>
+        teacherId ? teacherService.getMyHomeworkPage(teacherId, { offset, limit }) : Promise.resolve({ items: [], hasMore: false }),
+      [teacherId]
+    ),
+  });
+
+  const openForm = async (hw?: Homework) => {
     if (hw) {
-      setEditing(hw);
-      setTitle(hw.title);
-      setDescription(hw.description);
-      setInstructions(hw.instructions ?? '');
-      setHints(hw.hints ?? '');
-      setDifficulty(hw.difficulty_level ?? 'moyen');
-      setDeadline(hw.deadline.slice(0, 10));
-      setStatus(hw.status);
-      setSubmissionEnabled(hw.submission_enabled);
-      const matching = assignments.find(
-        (a) => a.class_id === hw.class_id && a.subject_id === hw.subject_id
-      );
-      setSelectedAssignmentIds(matching ? [matching.id] : []);
+      try {
+        const full = await teacherService.getHomeworkDetail(hw.id);
+        setEditing(full);
+        setTitle(full.title);
+        setDescription(full.description);
+        setInstructions(full.instructions ?? '');
+        setHints(full.hints ?? '');
+        setDifficulty(full.difficulty_level ?? 'moyen');
+        setDeadline(full.deadline.slice(0, 10));
+        setStatus(full.status);
+        setSubmissionEnabled(full.submission_enabled);
+        const matching = assignments.find(
+          (a) => a.class_id === full.class_id && a.subject_id === full.subject_id
+        );
+        setSelectedAssignmentIds(matching ? [matching.id] : []);
+      } catch (err) {
+        Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+        return;
+      }
     } else {
       setEditing(null);
       setTitle('');
@@ -181,7 +205,7 @@ export default function TeacherHomeworkScreen() {
       }
 
       setFormOpen(false);
-      await loadData();
+      await refresh();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Enregistrement impossible.');
     } finally {
@@ -229,104 +253,115 @@ export default function TeacherHomeworkScreen() {
     }
   };
 
+  if (loading && homeworkList.length === 0) {
+    return <LoadingScreen message="Chargement des devoirs..." />;
+  }
+
   return (
     <View style={styles.container}>
-      <ScrollView
+      <FlatList
+        data={homeworkList}
+        keyExtractor={(item) => item.id}
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} colors={[Colors.primary]} />}
-      >
-        <PrimaryButton
-          title="Publier un devoir"
-          icon="add-circle-outline"
-          onPress={() => openForm()}
-          disabled={assignments.length === 0}
-        />
-
-        {homeworkList.length === 0 ? (
+        refreshing={refreshing}
+        onRefresh={refresh}
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.4}
+        ListHeaderComponent={
+          <PrimaryButton
+            title="Publier un devoir"
+            icon="add-circle-outline"
+            onPress={() => void openForm()}
+            disabled={assignments.length === 0}
+          />
+        }
+        ListEmptyComponent={
           <EmptyState
             icon="document-text-outline"
             title="Aucun devoir"
             description="Créez un devoir pour une ou plusieurs classes qui vous sont assignées."
           />
-        ) : (
-          homeworkList.map((hw) => (
-            <Card key={hw.id} style={styles.card}>
-              <View style={styles.rowBetween}>
-                <Text style={[styles.title, { flex: 1 }]}>{hw.title}</Text>
-                <StatusBadge
-                  label={HOMEWORK_STATUS_LABELS[hw.status]}
-                  tone={hw.status === 'publie' ? 'success' : hw.status === 'archive' ? 'neutral' : 'warning'}
-                />
-              </View>
-              <Text style={Typography.caption}>
-                {hw.subjects?.name} • {hw.classes?.name} • Échéance : {formatDateFr(hw.deadline)}
-              </Text>
-              <Text style={Typography.body} numberOfLines={3}>
-                {hw.description}
-              </Text>
+        }
+        ListFooterComponent={
+          <PaginatedFooter loadingMore={loadingMore} hasMore={hasMore} itemCount={homeworkList.length} />
+        }
+        renderItem={({ item: hw }) => (
+          <Card style={styles.card}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.title, { flex: 1 }]}>{hw.title}</Text>
+              <StatusBadge
+                label={HOMEWORK_STATUS_LABELS[hw.status]}
+                tone={hw.status === 'publie' ? 'success' : hw.status === 'archive' ? 'neutral' : 'warning'}
+              />
+            </View>
+            <Text style={Typography.caption}>
+              {hw.subjects?.name} • {hw.classes?.name} • Échéance : {formatDateFr(hw.deadline)}
+            </Text>
+            <Text style={Typography.body} numberOfLines={3}>
+              {hw.description}
+            </Text>
 
-              {hw.attachment_path ? (
+            {hw.attachment_path ? (
+              <TouchableOpacity
+                onPress={() =>
+                  openOrDownloadPrivateFile('homework-files', hw.attachment_path!, hw.attachment_name ?? undefined)
+                }
+              >
+                <Text style={styles.attachLink}>📎 {hw.attachment_name ?? 'Document joint'}</Text>
+              </TouchableOpacity>
+            ) : null}
+
+            <View style={styles.actionsRow}>
+              <TouchableOpacity style={styles.chip} onPress={() => void openSubmissions(hw)}>
+                <Text style={styles.chipText}>Corrections & Remises</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.chip} onPress={() => void openForm(hw)}>
+                <Text style={styles.chipText}>Modifier</Text>
+              </TouchableOpacity>
+              {hw.status !== 'archive' ? (
                 <TouchableOpacity
-                  onPress={() =>
-                    openOrDownloadPrivateFile('homework-files', hw.attachment_path!, hw.attachment_name ?? undefined)
-                  }
+                  style={styles.chip}
+                  onPress={async () => {
+                    try {
+                      await teacherService.archiveHomework(hw.id);
+                      await refresh();
+                    } catch (err) {
+                      Alert.alert('Erreur', err instanceof Error ? err.message : 'Archivage impossible.');
+                    }
+                  }}
                 >
-                  <Text style={styles.attachLink}>📎 {hw.attachment_name ?? 'Document joint'}</Text>
+                  <Text style={styles.chipText}>Archiver</Text>
                 </TouchableOpacity>
               ) : null}
-
-              <View style={styles.actionsRow}>
-                <TouchableOpacity style={styles.chip} onPress={() => openSubmissions(hw)}>
-                  <Text style={styles.chipText}>Corrections & Remises</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.chip} onPress={() => openForm(hw)}>
-                  <Text style={styles.chipText}>Modifier</Text>
-                </TouchableOpacity>
-                {hw.status !== 'archive' ? (
-                  <TouchableOpacity
-                    style={styles.chip}
-                    onPress={async () => {
-                      try {
-                        await teacherService.archiveHomework(hw.id);
-                        await loadData();
-                      } catch (err) {
-                        Alert.alert('Erreur', err instanceof Error ? err.message : 'Archivage impossible.');
-                      }
-                    }}
-                  >
-                    <Text style={styles.chipText}>Archiver</Text>
-                  </TouchableOpacity>
-                ) : null}
-                <TouchableOpacity
-                  style={[styles.chip, { backgroundColor: Colors.dangerBg }]}
-                  onPress={() =>
-                    Alert.alert('Supprimer le devoir', `Supprimer définitivement « ${hw.title} » ?`, [
-                      { text: 'Annuler', style: 'cancel' },
-                      {
-                        text: 'Supprimer',
-                        style: 'destructive',
-                        onPress: async () => {
-                          try {
-                            await teacherService.deleteHomework(hw.id);
-                            await loadData();
-                          } catch (err) {
-                            Alert.alert(
-                              'Erreur',
-                              err instanceof Error ? err.message : 'Suppression impossible.'
-                            );
-                          }
-                        },
+              <TouchableOpacity
+                style={[styles.chip, { backgroundColor: Colors.dangerBg }]}
+                onPress={() =>
+                  Alert.alert('Supprimer le devoir', `Supprimer définitivement « ${hw.title} » ?`, [
+                    { text: 'Annuler', style: 'cancel' },
+                    {
+                      text: 'Supprimer',
+                      style: 'destructive',
+                      onPress: async () => {
+                        try {
+                          await teacherService.deleteHomework(hw.id);
+                          await refresh();
+                        } catch (err) {
+                          Alert.alert(
+                            'Erreur',
+                            err instanceof Error ? err.message : 'Suppression impossible.'
+                          );
+                        }
                       },
-                    ])
-                  }
-                >
-                  <Text style={[styles.chipText, { color: Colors.danger }]}>Supprimer</Text>
-                </TouchableOpacity>
-              </View>
-            </Card>
-          ))
+                    },
+                  ])
+                }
+              >
+                <Text style={[styles.chipText, { color: Colors.danger }]}>Supprimer</Text>
+              </TouchableOpacity>
+            </View>
+          </Card>
         )}
-      </ScrollView>
+      />
 
       {/* Modal Création / Édition Devoir */}
       <AppModal

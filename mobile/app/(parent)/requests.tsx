@@ -1,16 +1,14 @@
 import React, { useCallback, useState } from 'react';
 import {
   Alert,
-  RefreshControl,
-  ScrollView,
+  FlatList,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { useParent } from '../../src/lib/parentContext';
-import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
-import { CACHE_KEYS, getCached } from '../../src/lib/cache';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
 import { parentService } from '../../src/services/parentService';
 import {
   REQUEST_STATUS_LABELS,
@@ -23,6 +21,8 @@ import {
   Card,
   EmptyState,
   FormField,
+  LoadingScreen,
+  PaginatedFooter,
   PrimaryButton,
   StatusBadge,
 } from '../../src/components/UI';
@@ -30,36 +30,30 @@ import { TeacherRequest } from '../../src/types/database';
 
 export default function ParentRequestsScreen() {
   const { selectedChild } = useParent();
-  const [requests, setRequests] = useState<TeacherRequest[]>([]);
-  const [loading, setLoading] = useState(false);
-
   const [activeReq, setActiveReq] = useState<TeacherRequest | null>(null);
   const [replyText, setReplyText] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const loadData = useCallback(async () => {
-    const stId = selectedChild?.student.id;
-    if (!stId) {
-      setRequests([]);
-      return;
-    }
-    const cached = getCached<TeacherRequest[]>(CACHE_KEYS.childRequests(stId));
-    if (cached) {
-      setRequests(cached);
-    } else {
-      setLoading(true);
-    }
-    try {
-      const list = await parentService.getChildTeacherRequests(stId);
-      setRequests(list);
-    } catch (err) {
-      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedChild?.student.id]);
+  const studentId = selectedChild?.student.id;
 
-  useAsyncLoad(loadData);
+  const {
+    items: requests,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    refresh,
+    loadMore,
+  } = usePaginatedList<TeacherRequest>({
+    pageSize: 20,
+    enabled: Boolean(studentId),
+    deps: [studentId],
+    fetcher: useCallback(
+      ({ offset, limit }) =>
+        studentId ? parentService.getChildTeacherRequestsPage(studentId, { offset, limit }) : Promise.resolve({ items: [], hasMore: false }),
+      [studentId]
+    ),
+  });
 
   const openRespond = (req: TeacherRequest) => {
     setActiveReq(req);
@@ -72,7 +66,7 @@ export default function ParentRequestsScreen() {
       setSaving(true);
       await parentService.respondToTeacherRequest(activeReq.id, status, replyText);
       setActiveReq(null);
-      await loadData();
+      await refresh();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Mise à jour impossible.');
     } finally {
@@ -80,18 +74,29 @@ export default function ParentRequestsScreen() {
     }
   };
 
+  if (loading && requests.length === 0) {
+    return <LoadingScreen message="Chargement des demandes..." />;
+  }
+
   return (
     <View style={styles.container}>
-      <ScrollView
+      <FlatList
+        data={requests}
+        keyExtractor={(item) => item.id}
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} colors={[Colors.primary]} />}
-      >
-        <Text style={Typography.title}>Mes demandes</Text>
-        <Text style={Typography.caption}>
-          Demandes envoyées par les enseignants pour {selectedChild?.student.full_name ?? 'votre enfant'}
-        </Text>
-
-        {requests.length === 0 ? (
+        refreshing={refreshing}
+        onRefresh={refresh}
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.4}
+        ListHeaderComponent={
+          <View style={{ gap: 4 }}>
+            <Text style={Typography.title}>Mes demandes</Text>
+            <Text style={Typography.caption}>
+              Demandes envoyées par les enseignants pour {selectedChild?.student.full_name ?? 'votre enfant'}
+            </Text>
+          </View>
+        }
+        ListEmptyComponent={
           <Card>
             <EmptyState
               icon="hand-left-outline"
@@ -99,33 +104,35 @@ export default function ParentRequestsScreen() {
               description="Lorsqu’un enseignant a une demande particulière (fournitures, document, rendez-vous), elle apparaîtra ici."
             />
           </Card>
-        ) : (
-          requests.map((r) => (
-            <Card key={r.id} style={{ gap: Spacing.sm }} onPress={() => openRespond(r)}>
-              <View style={styles.rowBetween}>
-                <StatusBadge label={REQUEST_TYPE_LABELS[r.request_type]} tone="info" />
-                <StatusBadge
-                  label={REQUEST_STATUS_LABELS[r.status]}
-                  tone={r.status === 'resolu' ? 'success' : r.status === 'vu' ? 'info' : 'warning'}
-                />
+        }
+        ListFooterComponent={
+          <PaginatedFooter loadingMore={loadingMore} hasMore={hasMore} itemCount={requests.length} />
+        }
+        renderItem={({ item: r }) => (
+          <Card style={{ gap: Spacing.sm }} onPress={() => openRespond(r)}>
+            <View style={styles.rowBetween}>
+              <StatusBadge label={REQUEST_TYPE_LABELS[r.request_type]} tone="info" />
+              <StatusBadge
+                label={REQUEST_STATUS_LABELS[r.status]}
+                tone={r.status === 'resolu' ? 'success' : r.status === 'vu' ? 'info' : 'warning'}
+              />
+            </View>
+            <Text style={styles.title}>{r.title}</Text>
+            <Text style={Typography.body}>{r.description}</Text>
+            <Text style={Typography.caption}>
+              De {r.teachers?.profiles?.full_name ?? 'Enseignant'} • {formatDateFr(r.created_at)}
+            </Text>
+            {r.parent_response ? (
+              <View style={styles.replyBox}>
+                <Text style={styles.replyText}>Votre réponse : {r.parent_response}</Text>
               </View>
-              <Text style={styles.title}>{r.title}</Text>
-              <Text style={Typography.body}>{r.description}</Text>
-              <Text style={Typography.caption}>
-                De {r.teachers?.profiles?.full_name ?? 'Enseignant'} • {formatDateFr(r.created_at)}
-              </Text>
-              {r.parent_response ? (
-                <View style={styles.replyBox}>
-                  <Text style={styles.replyText}>Votre réponse : {r.parent_response}</Text>
-                </View>
-              ) : null}
-              <TouchableOpacity style={styles.chip} onPress={() => openRespond(r)}>
-                <Text style={styles.chipText}>Répondre / Mettre à jour</Text>
-              </TouchableOpacity>
-            </Card>
-          ))
+            ) : null}
+            <TouchableOpacity style={styles.chip} onPress={() => openRespond(r)}>
+              <Text style={styles.chipText}>Répondre / Mettre à jour</Text>
+            </TouchableOpacity>
+          </Card>
         )}
-      </ScrollView>
+      />
 
       <AppModal
         visible={Boolean(activeReq)}

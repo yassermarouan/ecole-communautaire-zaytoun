@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
   KeyboardAvoidingView,
@@ -14,7 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/lib/auth';
-import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
 import { supabase } from '../../src/lib/supabase';
 import { sharedService } from '../../src/services/sharedService';
 import { formatDateTimeFr } from '../../src/lib/format';
@@ -25,29 +26,45 @@ export default function ChatScreen() {
   const { userId, name } = useLocalSearchParams<{ userId: string; name?: string }>();
   const router = useRouter();
   const { profile } = useAuth();
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [contactName, setContactName] = useState(name ?? 'Conversation');
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
 
   const profileId = profile?.id;
 
-  const loadMessages = useCallback(async () => {
-    if (!profileId || !userId) return;
-    try {
-      const list = await sharedService.getConversationMessages(profileId, userId);
-      setMessages(list);
-      await sharedService.markConversationRead(userId);
-      if (!name) {
-        const { data } = await supabase.from('profiles').select('full_name').eq('id', userId).maybeSingle();
-        if (data?.full_name) setContactName(data.full_name);
-      }
-    } catch (err) {
-      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
-    }
-  }, [profileId, userId, name]);
-
-  useAsyncLoad(loadMessages);
+  const {
+    items: messages,
+    setItems: setMessages,
+    loadingMore,
+    hasMore,
+    loadMore,
+  } = usePaginatedList<ChatMessage>({
+    pageSize: 30,
+    enabled: Boolean(profileId && userId),
+    deps: [profileId, userId],
+    fetcher: useCallback(
+      async ({ limit, lastItem }) => {
+        if (!profileId || !userId) return { items: [], hasMore: false };
+        const result = await sharedService.getConversationMessagesPage(profileId, userId, {
+          limit,
+          beforeCreatedAt: lastItem?.created_at,
+        });
+        if (!lastItem) {
+          await sharedService.markConversationRead(userId);
+          if (!name) {
+            const { data } = await supabase
+              .from('profiles')
+              .select('full_name')
+              .eq('id', userId)
+              .maybeSingle();
+            if (data?.full_name) setContactName(data.full_name);
+          }
+        }
+        return result;
+      },
+      [profileId, userId, name]
+    ),
+  });
 
   useEffect(() => {
     if (!profileId || !userId) return;
@@ -62,7 +79,8 @@ export default function ChatScreen() {
             (msg.sender_id === profileId && msg.receiver_id === userId) ||
             (msg.sender_id === userId && msg.receiver_id === profileId);
           if (isRelevant) {
-            setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+            // Newest-first order for inverted FlatList
+            setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [msg, ...prev]));
             if (msg.sender_id === userId) {
               sharedService.markConversationRead(userId);
             }
@@ -74,7 +92,7 @@ export default function ChatScreen() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [profileId, userId]);
+  }, [profileId, userId, setMessages]);
 
   const handleSend = async () => {
     if (!profile || !userId || !text.trim()) return;
@@ -82,7 +100,7 @@ export default function ChatScreen() {
       setSending(true);
       const sent = await sharedService.sendMessage(profile.id, userId, text);
       setText('');
-      setMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]));
+      setMessages((prev) => (prev.some((m) => m.id === sent.id) ? prev : [sent, ...prev]));
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : "Impossible d'envoyer le message.");
     } finally {
@@ -110,7 +128,17 @@ export default function ChatScreen() {
         <FlatList
           data={messages}
           keyExtractor={(item) => item.id}
+          inverted
           contentContainerStyle={styles.list}
+          onEndReached={loadMore}
+          onEndReachedThreshold={0.3}
+          ListFooterComponent={
+            loadingMore && hasMore ? (
+              <View style={{ paddingVertical: Spacing.sm, alignItems: 'center' }}>
+                <ActivityIndicator size="small" color={Colors.primary} />
+              </View>
+            ) : undefined
+          }
           renderItem={({ item }) => {
             const isMine = item.sender_id === profile?.id;
             return (

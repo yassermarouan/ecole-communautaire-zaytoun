@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
-  RefreshControl,
+  FlatList,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,8 +11,7 @@ import {
 } from 'react-native';
 import { useAuth } from '../../src/lib/auth';
 import { useParent } from '../../src/lib/parentContext';
-import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
-import { CACHE_KEYS, getCached } from '../../src/lib/cache';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
 import { supabase } from '../../src/lib/supabase';
 import { parentService } from '../../src/services/parentService';
 import {
@@ -31,6 +31,8 @@ import {
   Card,
   EmptyState,
   FormField,
+  LoadingScreen,
+  PaginatedFooter,
   PrimaryButton,
   StatusBadge,
 } from '../../src/components/UI';
@@ -39,12 +41,11 @@ import { Homework, HomeworkSubmission, SubmissionStatus } from '../../src/types/
 export default function ParentHomeworkScreen() {
   const { profile } = useAuth();
   const { selectedChild } = useParent();
-  const [homework, setHomework] = useState<Homework[]>([]);
   const [submissions, setSubmissions] = useState<Record<string, HomeworkSubmission>>({});
   const [filter, setFilter] = useState<'all' | SubmissionStatus>('all');
-  const [loading, setLoading] = useState(false);
 
   const [selectedHw, setSelectedHw] = useState<Homework | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [subText, setSubText] = useState('');
   const [subFile, setSubFile] = useState<PickedFile | null>(null);
   const [saving, setSaving] = useState(false);
@@ -52,37 +53,32 @@ export default function ParentHomeworkScreen() {
   const studentId = selectedChild?.student.id;
   const classId = selectedChild?.student.class_id;
 
-  const loadData = useCallback(async () => {
-    if (!studentId || !classId) {
-      setHomework([]);
-      setSubmissions({});
-      return;
-    }
-    const cached = getCached<{
-      homework: Homework[];
-      submissionsByHomework: Record<string, HomeworkSubmission>;
-    }>(CACHE_KEYS.childHomework(classId, studentId));
-    if (cached) {
-      setHomework(cached.homework);
-      setSubmissions(cached.submissionsByHomework);
-    } else {
-      setLoading(true);
-    }
-    try {
-      const res = await parentService.getChildHomework(classId, studentId);
-      setHomework(res.homework);
-      setSubmissions(res.submissionsByHomework);
-    } catch (err) {
-      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
-    } finally {
-      setLoading(false);
-    }
-  }, [studentId, classId]);
-
-  useAsyncLoad(loadData);
+  const {
+    items: homework,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    refresh,
+    loadMore,
+  } = usePaginatedList<Homework>({
+    pageSize: 15,
+    enabled: Boolean(studentId && classId),
+    deps: [studentId, classId],
+    fetcher: useCallback(
+      async ({ offset, limit }) => {
+        if (!classId || !studentId) return { items: [], hasMore: false };
+        const res = await parentService.getChildHomeworkPage(classId, studentId, { offset, limit });
+        setSubmissions((prev) =>
+          offset === 0 ? res.submissionsByHomework : { ...prev, ...res.submissionsByHomework }
+        );
+        return { items: res.items, hasMore: res.hasMore };
+      },
+      [classId, studentId]
+    ),
+  });
 
   useEffect(() => {
-    const studentId = selectedChild?.student.id;
     if (!studentId) return;
     const channel = supabase
       .channel(`hw-sub:${studentId}`)
@@ -95,20 +91,35 @@ export default function ParentHomeworkScreen() {
           filter: `student_id=eq.${studentId}`,
         },
         () => {
-          loadData();
+          void refresh();
         }
       )
       .subscribe();
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [selectedChild?.student.id, loadData]);
+  }, [studentId, refresh]);
 
-  const openDetail = (hw: Homework) => {
+  const openDetail = async (hw: Homework) => {
     const existing = submissions[hw.id];
     setSelectedHw(hw);
     setSubText(existing?.submission_text ?? '');
     setSubFile(null);
+    if (!studentId) return;
+    setDetailLoading(true);
+    try {
+      const detail = await parentService.getHomeworkDetailForParent(hw.id, studentId);
+      setSelectedHw(detail.homework);
+      if (detail.submission) {
+        const sub = detail.submission;
+        setSubmissions((prev) => ({ ...prev, [hw.id]: sub }));
+        setSubText(sub.submission_text ?? '');
+      }
+    } catch (err) {
+      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+    } finally {
+      setDetailLoading(false);
+    }
   };
 
   const handleUpdateProgress = async (status: 'a_faire' | 'en_cours' | 'remis') => {
@@ -135,7 +146,7 @@ export default function ParentHomeworkScreen() {
       });
 
       setSelectedHw(null);
-      await loadData();
+      await refresh();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Mise à jour impossible.');
     } finally {
@@ -151,78 +162,91 @@ export default function ParentHomeworkScreen() {
 
   const currentSub = selectedHw ? submissions[selectedHw.id] : undefined;
 
+  if (loading && homework.length === 0) {
+    return <LoadingScreen message="Chargement des devoirs..." />;
+  }
+
   return (
     <View style={styles.container}>
-      <ScrollView
+      <FlatList
+        data={filtered}
+        keyExtractor={(item) => item.id}
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} colors={[Colors.primary]} />}
-      >
-        {selectedChild ? (
-          <Text style={[Typography.caption, { marginBottom: Spacing.sm }]}>
-            Devoirs de {selectedChild.student.full_name}
-            {selectedChild.student.classes?.name ? ` • ${selectedChild.student.classes.name}` : ''}
-          </Text>
-        ) : null}
+        refreshing={refreshing}
+        onRefresh={refresh}
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.4}
+        ListHeaderComponent={
+          <View>
+            {selectedChild ? (
+              <Text style={[Typography.caption, { marginBottom: Spacing.sm }]}>
+                Devoirs de {selectedChild.student.full_name}
+                {selectedChild.student.classes?.name ? ` • ${selectedChild.student.classes.name}` : ''}
+              </Text>
+            ) : null}
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-          {(
-            [
-              ['all', 'Tous'],
-              ['a_faire', 'À faire'],
-              ['en_cours', 'En cours'],
-              ['remis', 'Remis'],
-              ['corrige', 'Corrigé'],
-            ] as ['all' | SubmissionStatus, string][]
-          ).map(([key, label]) => (
-            <TouchableOpacity
-              key={key}
-              style={[styles.filterPill, filter === key && styles.filterPillActive]}
-              onPress={() => setFilter(key)}
-            >
-              <Text style={[styles.filterText, filter === key && styles.filterTextActive]}>{label}</Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-
-        {filtered.length === 0 ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
+              {(
+                [
+                  ['all', 'Tous'],
+                  ['a_faire', 'À faire'],
+                  ['en_cours', 'En cours'],
+                  ['remis', 'Remis'],
+                  ['corrige', 'Corrigé'],
+                ] as ['all' | SubmissionStatus, string][]
+              ).map(([key, label]) => (
+                <TouchableOpacity
+                  key={key}
+                  style={[styles.filterPill, filter === key && styles.filterPillActive]}
+                  onPress={() => setFilter(key)}
+                >
+                  <Text style={[styles.filterText, filter === key && styles.filterTextActive]}>{label}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+        }
+        ListEmptyComponent={
           <EmptyState
             icon="checkmark-done-outline"
             title="Aucun devoir dans cette catégorie"
             description="Les devoirs publiés par les enseignants apparaîtront ici."
           />
-        ) : (
-          filtered.map((hw) => {
-            const sub = submissions[hw.id];
-            const st = sub?.status ?? 'a_faire';
-            return (
-              <Card key={hw.id} onPress={() => openDetail(hw)} style={styles.card}>
-                <View style={styles.rowBetween}>
-                  <Text style={[styles.title, { flex: 1 }]}>{hw.title}</Text>
-                  <StatusBadge
-                    label={SUBMISSION_STATUS_LABELS[st]}
-                    tone={
-                      st === 'corrige'
-                        ? 'success'
-                        : st === 'remis'
-                          ? 'info'
-                          : st === 'en_cours'
-                            ? 'warning'
-                            : 'neutral'
-                    }
-                  />
-                </View>
-                <Text style={Typography.caption}>
-                  {hw.subjects?.name} • Pour le {formatDateFr(hw.deadline)}
-                  {hw.difficulty_level ? ` • ${DIFFICULTY_LABELS[hw.difficulty_level]}` : ''}
-                </Text>
-                <Text style={Typography.body} numberOfLines={2}>
-                  {hw.description}
-                </Text>
-              </Card>
-            );
-          })
-        )}
-      </ScrollView>
+        }
+        ListFooterComponent={
+          <PaginatedFooter loadingMore={loadingMore} hasMore={hasMore} itemCount={filtered.length} />
+        }
+        renderItem={({ item: hw }) => {
+          const sub = submissions[hw.id];
+          const st = sub?.status ?? 'a_faire';
+          return (
+            <Card onPress={() => void openDetail(hw)} style={styles.card}>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.title, { flex: 1 }]}>{hw.title}</Text>
+                <StatusBadge
+                  label={SUBMISSION_STATUS_LABELS[st]}
+                  tone={
+                    st === 'corrige'
+                      ? 'success'
+                      : st === 'remis'
+                        ? 'info'
+                        : st === 'en_cours'
+                          ? 'warning'
+                          : 'neutral'
+                  }
+                />
+              </View>
+              <Text style={Typography.caption}>
+                {hw.subjects?.name} • Pour le {formatDateFr(hw.deadline)}
+                {hw.difficulty_level ? ` • ${DIFFICULTY_LABELS[hw.difficulty_level]}` : ''}
+              </Text>
+              <Text style={Typography.body} numberOfLines={2}>
+                {hw.description}
+              </Text>
+            </Card>
+          );
+        }}
+      />
 
       <AppModal
         visible={Boolean(selectedHw)}
@@ -238,6 +262,10 @@ export default function ParentHomeworkScreen() {
 
             <Text style={Typography.subtitle}>Description</Text>
             <Text style={Typography.body}>{selectedHw.description}</Text>
+
+            {detailLoading ? (
+              <ActivityIndicator size="small" color={Colors.primary} style={{ marginVertical: Spacing.sm }} />
+            ) : null}
 
             {selectedHw.instructions ? (
               <>

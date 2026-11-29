@@ -1,9 +1,6 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
-  Alert,
-  Image,
-  RefreshControl,
-  ScrollView,
+  FlatList,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -11,74 +8,82 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { sharedService } from '../services/sharedService';
-import { CACHE_KEYS, getCached } from '../lib/cache';
-import { useAsyncLoad } from '../lib/useAsyncLoad';
-import {
-  getCachedSignedFileUrl,
-  getSignedFileUrls,
-  openOrDownloadPrivateFile,
-} from '../lib/storage';
+import { usePaginatedList } from '../lib/usePaginatedList';
+import { openOrDownloadPrivateFile } from '../lib/storage';
 import { TARGET_TYPE_LABELS, formatDateFr } from '../lib/format';
 import { Colors, Radius, Spacing, Typography } from '../lib/theme';
-import { Card, EmptyState, StatusBadge } from './UI';
+import { Card, EmptyState, LoadingScreen, PaginatedFooter, StatusBadge } from './UI';
+import { LazySignedImage } from './LazySignedImage';
 import { Announcement } from '../types/database';
 
+const PAGE_SIZE = 10;
+
 export function NouveautesView() {
-  const initialPosts = getCached<Announcement[]>(CACHE_KEYS.publishedNews);
-  const [posts, setPosts] = useState<Announcement[]>(initialPosts ?? []);
-  const [imageUrls, setImageUrls] = useState<Record<string, string>>(() => {
-    const map: Record<string, string> = {};
-    for (const a of initialPosts ?? []) {
-      const cachedUrl = getCachedSignedFileUrl('announcement-images', a.image_path);
-      if (cachedUrl) map[a.id] = cachedUrl;
-    }
-    return map;
+  const [visibleIds, setVisibleIds] = useState<Set<string>>(() => new Set());
+
+  const {
+    items: posts,
+    loading,
+    refreshing,
+    loadingMore,
+    hasMore,
+    refresh,
+    loadMore,
+  } = usePaginatedList<Announcement>({
+    pageSize: PAGE_SIZE,
+    fetcher: useCallback(
+      ({ offset, limit }) => sharedService.getPublishedNewsPage({ offset, limit }),
+      []
+    ),
   });
-  const [loading, setLoading] = useState(!initialPosts);
 
-  const loadNews = useCallback(async () => {
-    const hasCached = Boolean(getCached<Announcement[]>(CACHE_KEYS.publishedNews));
-    if (!hasCached) setLoading(true);
-    try {
-      const list = await sharedService.getPublishedNews();
-      setPosts(list);
-
-      const paths = list.map((a) => a.image_path).filter((p): p is string => Boolean(p));
-      if (paths.length > 0) {
-        const signedByPath = await getSignedFileUrls('announcement-images', paths);
-        const urlMap: Record<string, string> = {};
-        for (const a of list) {
-          if (a.image_path && signedByPath[a.image_path]) {
-            urlMap[a.id] = signedByPath[a.image_path];
+  const viewabilityConfig = useMemo(() => ({ itemVisiblePercentThreshold: 10 }), []);
+  const onViewableItemsChanged = useCallback(
+    ({ viewableItems }: { viewableItems: { item?: unknown }[] }) => {
+      setVisibleIds((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const token of viewableItems) {
+          const item = token.item as Announcement | undefined;
+          if (item?.id && !next.has(item.id)) {
+            next.add(item.id);
+            changed = true;
           }
         }
-        setImageUrls(urlMap);
-      } else {
-        setImageUrls({});
-      }
-    } catch (err) {
-      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+        return changed ? next : prev;
+      });
+    },
+    []
+  );
 
-  useAsyncLoad(loadNews);
+  if (loading && posts.length === 0) {
+    return <LoadingScreen message="Chargement des nouveautés..." />;
+  }
 
   return (
-    <ScrollView
+    <FlatList
       style={styles.container}
       contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={loadNews} colors={[Colors.primary]} />}
-    >
-      <View style={styles.headerBox}>
-        <Text style={Typography.title}>Nouveautés de l’école</Text>
-        <Text style={Typography.caption}>
-          Actualités, photos et annonces officielles publiées par l’administration
-        </Text>
-      </View>
-
-      {posts.length === 0 ? (
+      data={posts}
+      keyExtractor={(item) => item.id}
+      refreshing={refreshing}
+      onRefresh={refresh}
+      onEndReached={loadMore}
+      onEndReachedThreshold={0.4}
+      initialNumToRender={5}
+      maxToRenderPerBatch={5}
+      windowSize={5}
+      viewabilityConfig={viewabilityConfig}
+      onViewableItemsChanged={onViewableItemsChanged}
+      ListHeaderComponent={
+        <View style={styles.headerBox}>
+          <Text style={Typography.title}>Nouveautés de l’école</Text>
+          <Text style={Typography.caption}>
+            Actualités, photos et annonces officielles publiées par l’administration
+          </Text>
+        </View>
+      }
+      ListEmptyComponent={
         <Card>
           <EmptyState
             icon="newspaper-outline"
@@ -86,49 +91,53 @@ export function NouveautesView() {
             description="Les publications et photos de l’École Communautaire Zaytoun apparaîtront ici."
           />
         </Card>
-      ) : (
-        posts.map((post) => (
-          <Card key={post.id} style={styles.postCard}>
-            <View style={styles.rowBetween}>
-              <StatusBadge label={TARGET_TYPE_LABELS[post.target_type]} tone="info" />
-              <Text style={Typography.caption}>
-                {formatDateFr(post.published_at ?? post.created_at)}
+      }
+      ListFooterComponent={
+        <PaginatedFooter loadingMore={loadingMore} hasMore={hasMore} itemCount={posts.length} />
+      }
+      renderItem={({ item: post, index }) => (
+        <Card style={styles.postCard}>
+          <View style={styles.rowBetween}>
+            <StatusBadge label={TARGET_TYPE_LABELS[post.target_type]} tone="info" />
+            <Text style={Typography.caption}>
+              {formatDateFr(post.published_at ?? post.created_at)}
+            </Text>
+          </View>
+
+          <Text style={styles.postTitle}>{post.title}</Text>
+
+          {post.image_path ? (
+            <LazySignedImage
+              bucket="announcement-images"
+              path={post.image_path}
+              isVisible={index < 2 || visibleIds.has(post.id)}
+              style={styles.postImage}
+              resizeMode="cover"
+            />
+          ) : null}
+
+          <Text style={Typography.body}>{post.description}</Text>
+
+          {post.attachment_path ? (
+            <TouchableOpacity
+              style={styles.attachBtn}
+              onPress={() =>
+                openOrDownloadPrivateFile(
+                  'announcement-images',
+                  post.attachment_path!,
+                  post.attachment_name ?? undefined
+                )
+              }
+            >
+              <Ionicons name="document-attach-outline" size={16} color={Colors.primary} />
+              <Text style={styles.attachText}>
+                {post.attachment_name ?? 'Télécharger la pièce jointe'}
               </Text>
-            </View>
-
-            <Text style={styles.postTitle}>{post.title}</Text>
-
-            {imageUrls[post.id] ? (
-              <Image
-                source={{ uri: imageUrls[post.id] }}
-                style={styles.postImage}
-                resizeMode="cover"
-              />
-            ) : null}
-
-            <Text style={Typography.body}>{post.description}</Text>
-
-            {post.attachment_path ? (
-              <TouchableOpacity
-                style={styles.attachBtn}
-                onPress={() =>
-                  openOrDownloadPrivateFile(
-                    'announcement-images',
-                    post.attachment_path!,
-                    post.attachment_name ?? undefined
-                  )
-                }
-              >
-                <Ionicons name="document-attach-outline" size={16} color={Colors.primary} />
-                <Text style={styles.attachText}>
-                  {post.attachment_name ?? 'Télécharger la pièce jointe'}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
-          </Card>
-        ))
+            </TouchableOpacity>
+          ) : null}
+        </Card>
       )}
-    </ScrollView>
+    />
   );
 }
 

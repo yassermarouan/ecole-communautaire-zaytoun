@@ -1,7 +1,7 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
-  RefreshControl,
+  FlatList,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +13,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { adminService } from '../../src/services/adminService';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
 import { ATTENDANCE_STATUS_LABELS, formatDateFr } from '../../src/lib/format';
 import { Colors, Radius, Spacing, Typography } from '../../src/lib/theme';
 import {
@@ -20,6 +21,8 @@ import {
   Card,
   EmptyState,
   FormField,
+  LoadingScreen,
+  PaginatedFooter,
   PrimaryButton,
   SelectField,
   StatusBadge,
@@ -43,18 +46,21 @@ export default function AdminUsersScreen() {
   const router = useRouter();
   const [tab, setTab] = useState<TabKey>('students');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterClassId, setFilterClassId] = useState<string>('all');
-  const [loading, setLoading] = useState(false);
 
-  const [students, setStudents] = useState<Student[]>([]);
-  const [parents, setParents] = useState<Profile[]>([]);
-  const [teachers, setTeachers] = useState<Teacher[]>([]);
-  const [admins, setAdmins] = useState<Profile[]>([]);
-  const [assignments, setAssignments] = useState<TeacherAssignment[]>([]);
+  const [studentLinksMap, setStudentLinksMap] = useState<Record<string, ParentStudentLink[]>>({});
+  const [parentLinksMap, setParentLinksMap] = useState<Record<string, ParentStudentLink[]>>({});
+  const [teacherAssignmentsMap, setTeacherAssignmentsMap] = useState<
+    Record<string, TeacherAssignment[]>
+  >({});
+  const [pendingResetsCount, setPendingResetsCount] = useState(0);
+
+  // Lazy reference data for filters and modals
   const [levels, setLevels] = useState<AcademicLevel[]>([]);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
-  const [links, setLinks] = useState<ParentStudentLink[]>([]);
-  const [resetRequests, setResetRequests] = useState<PasswordResetRequest[]>([]);
+  const [pickerParents, setPickerParents] = useState<Profile[]>([]);
+  const [pickerStudents, setPickerStudents] = useState<Student[]>([]);
 
   // Student Modal (no login needed for students)
   const [studentModalOpen, setStudentModalOpen] = useState(false);
@@ -92,59 +98,190 @@ export default function AdminUsersScreen() {
   const [newPwd, setNewPwd] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const refreshPendingResetsCount = useCallback(async () => {
     try {
-      const [st, par, tea, adm, ass, lvl, cls, lnk, reqs] = await Promise.all([
-        adminService.getStudents(true),
-        adminService.getProfiles('parent'),
-        adminService.getTeachers(),
-        adminService.getProfiles('admin'),
-        adminService.getTeacherAssignments(),
-        adminService.getAcademicLevels(),
-        adminService.getClasses(),
-        adminService.getParentStudentLinks(),
-        adminService.getPasswordResetRequests(),
-      ]);
-      setStudents(st);
-      setParents(par);
-      setTeachers(tea);
-      setAdmins(adm);
-      setAssignments(ass);
-      setLevels(lvl);
-      setClasses(cls);
-      setLinks(lnk);
-      setResetRequests(reqs);
-    } catch (err) {
-      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
-    } finally {
-      setLoading(false);
+      const count = await adminService.getPendingResetCount();
+      setPendingResetsCount(count);
+    } catch {
+      // Ignore badge count failure
     }
   }, []);
 
-  useAsyncLoad(loadAll);
+  useAsyncLoad(refreshPendingResetsCount);
 
-  const openStudentForm = (student?: Student) => {
-    if (student) {
-      setEditingStudent(student);
-      setStNumber(student.student_number);
-      setStMassar(student.massar_code ?? '');
-      setStName(student.full_name);
-      setStDob(student.date_of_birth);
-      setStGender(student.gender);
-      setStLevelId(student.academic_level_id);
-      setStClassId(student.class_id ?? '');
-    } else {
-      setEditingStudent(null);
-      setStNumber(`ZYT-${new Date().getFullYear()}-${String(students.length + 1).padStart(3, '0')}`);
-      setStMassar('');
-      setStName('');
-      setStDob('2019-01-01');
-      setStGender('M');
-      setStLevelId(levels[0]?.id ?? '');
-      setStClassId('');
+  useEffect(() => {
+    adminService.getClasses().then(setClasses).catch(() => {});
+  }, []);
+
+  const studentsPager = usePaginatedList<Student>({
+    pageSize: 25,
+    enabled: tab === 'students',
+    deps: [filterClassId, debouncedSearch],
+    fetcher: useCallback(
+      async ({ offset, limit }) => {
+        const res = await adminService.getStudentsPage({
+          offset,
+          limit,
+          includeArchived: true,
+          classId: filterClassId,
+          search: debouncedSearch,
+        });
+        const links = await adminService.getLinksForStudentIds(res.items.map((s) => s.id));
+        setStudentLinksMap((prev) => {
+          const next = offset === 0 ? {} : { ...prev };
+          for (const st of res.items) next[st.id] = [];
+          for (const lk of links) {
+            (next[lk.student_id] ??= []).push(lk);
+          }
+          return next;
+        });
+        return res;
+      },
+      [filterClassId, debouncedSearch]
+    ),
+  });
+
+  const parentsPager = usePaginatedList<Profile>({
+    pageSize: 25,
+    enabled: tab === 'parents',
+    deps: [debouncedSearch],
+    fetcher: useCallback(
+      async ({ offset, limit }) => {
+        const res = await adminService.getProfilesPage('parent', {
+          offset,
+          limit,
+          search: debouncedSearch,
+        });
+        const links = await adminService.getLinksForParentIds(res.items.map((p) => p.id));
+        setParentLinksMap((prev) => {
+          const next = offset === 0 ? {} : { ...prev };
+          for (const p of res.items) next[p.id] = [];
+          for (const lk of links) {
+            (next[lk.parent_id] ??= []).push(lk);
+          }
+          return next;
+        });
+        return res;
+      },
+      [debouncedSearch]
+    ),
+  });
+
+  const teachersPager = usePaginatedList<Teacher>({
+    pageSize: 25,
+    enabled: tab === 'teachers',
+    deps: [debouncedSearch],
+    fetcher: useCallback(
+      async ({ offset, limit }) => {
+        const res = await adminService.getTeachersPage({
+          offset,
+          limit,
+          search: debouncedSearch,
+        });
+        const assigns = await adminService.getAssignmentsForTeacherIds(res.items.map((t) => t.id));
+        setTeacherAssignmentsMap((prev) => {
+          const next = offset === 0 ? {} : { ...prev };
+          for (const t of res.items) next[t.id] = [];
+          for (const a of assigns) {
+            (next[a.teacher_id] ??= []).push(a);
+          }
+          return next;
+        });
+        return res;
+      },
+      [debouncedSearch]
+    ),
+  });
+
+  const adminsPager = usePaginatedList<Profile>({
+    pageSize: 25,
+    enabled: tab === 'admins',
+    deps: [debouncedSearch],
+    fetcher: useCallback(
+      ({ offset, limit }) =>
+        adminService.getProfilesPage('admin', { offset, limit, search: debouncedSearch }),
+      [debouncedSearch]
+    ),
+  });
+
+  const resetsPager = usePaginatedList<PasswordResetRequest>({
+    pageSize: 20,
+    enabled: tab === 'resets',
+    deps: [debouncedSearch],
+    fetcher: useCallback(
+      ({ offset, limit }) =>
+        adminService.getPasswordResetRequestsPage({ offset, limit, search: debouncedSearch }),
+      [debouncedSearch]
+    ),
+  });
+
+  const refreshActiveTab = useCallback(async () => {
+    if (tab === 'students') await studentsPager.refresh();
+    else if (tab === 'parents') await parentsPager.refresh();
+    else if (tab === 'teachers') await teachersPager.refresh();
+    else if (tab === 'admins') await adminsPager.refresh();
+    else await Promise.all([resetsPager.refresh(), refreshPendingResetsCount()]);
+  }, [tab, studentsPager, parentsPager, teachersPager, adminsPager, resetsPager, refreshPendingResetsCount]);
+
+  const ensureLevelsAndClasses = async () => {
+    const [lvl, cls] = await Promise.all([
+      levels.length > 0 ? Promise.resolve(levels) : adminService.getAcademicLevels(),
+      classes.length > 0 ? Promise.resolve(classes) : adminService.getClasses(),
+    ]);
+    setLevels(lvl);
+    setClasses(cls);
+    return { lvl, cls };
+  };
+
+  const openLinkModal = async (presetParentId?: string, presetStudentId?: string) => {
+    try {
+      const [par, st] = await Promise.all([
+        pickerParents.length > 0 ? Promise.resolve(pickerParents) : adminService.getProfiles('parent'),
+        pickerStudents.length > 0 ? Promise.resolve(pickerStudents) : adminService.getStudents(false),
+      ]);
+      setPickerParents(par);
+      setPickerStudents(st);
+      setLinkParentId(presetParentId ?? par[0]?.id ?? '');
+      setLinkStudentId(presetStudentId ?? st[0]?.id ?? '');
+      setLinkModalOpen(true);
+    } catch (err) {
+      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
     }
-    setStudentModalOpen(true);
+  };
+
+  const openStudentForm = async (student?: Student) => {
+    try {
+      const { lvl } = await ensureLevelsAndClasses();
+      if (student) {
+        setEditingStudent(student);
+        setStNumber(student.student_number);
+        setStMassar(student.massar_code ?? '');
+        setStName(student.full_name);
+        setStDob(student.date_of_birth);
+        setStGender(student.gender);
+        setStLevelId(student.academic_level_id);
+        setStClassId(student.class_id ?? '');
+      } else {
+        setEditingStudent(null);
+        setStNumber(`ZYT-${new Date().getFullYear()}-${String(studentsPager.items.length + 1).padStart(3, '0')}`);
+        setStMassar('');
+        setStName('');
+        setStDob('2019-01-01');
+        setStGender('M');
+        setStLevelId(lvl[0]?.id ?? '');
+        setStClassId('');
+      }
+      setStudentModalOpen(true);
+    } catch (err) {
+      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+    }
   };
 
   const handleSaveStudent = async () => {
@@ -165,7 +302,8 @@ export default function AdminUsersScreen() {
         class_id: stClassId || null,
       });
       setStudentModalOpen(false);
-      await loadAll();
+      setPickerStudents([]);
+      await refreshActiveTab();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Enregistrement impossible.');
     } finally {
@@ -234,7 +372,8 @@ export default function AdminUsersScreen() {
         });
       }
       setUserModalOpen(false);
-      await loadAll();
+      setPickerParents([]);
+      await refreshActiveTab();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Opération impossible.');
     } finally {
@@ -253,7 +392,7 @@ export default function AdminUsersScreen() {
       setResetTarget(null);
       setNewPwd('');
       Alert.alert('Succès', 'Mot de passe réinitialisé.');
-      await loadAll();
+      await Promise.all([refreshActiveTab(), refreshPendingResetsCount()]);
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Échec réinitialisation.');
     } finally {
@@ -264,7 +403,7 @@ export default function AdminUsersScreen() {
   const handleToggleActive = async (prof: Profile) => {
     try {
       await adminService.toggleUserActive(prof.id, !prof.is_active);
-      await loadAll();
+      await refreshActiveTab();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Modification impossible.');
     }
@@ -279,33 +418,13 @@ export default function AdminUsersScreen() {
       setSaving(true);
       await adminService.linkParentStudent(linkParentId, linkStudentId, linkRelation);
       setLinkModalOpen(false);
-      await loadAll();
+      await refreshActiveTab();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Liaison impossible.');
     } finally {
       setSaving(false);
     }
   };
-
-  const q = search.trim().toLowerCase();
-  const filteredStudents = students.filter(
-    (s) =>
-      (filterClassId === 'all' || s.class_id === filterClassId) &&
-      (s.full_name.toLowerCase().includes(q) ||
-        s.student_number.toLowerCase().includes(q) ||
-        (s.massar_code ?? '').toLowerCase().includes(q))
-  );
-  const filteredParents = parents.filter(
-    (p) => p.full_name.toLowerCase().includes(q) || p.username.toLowerCase().includes(q)
-  );
-  const filteredTeachers = teachers.filter(
-    (t) =>
-      (t.profiles?.full_name ?? '').toLowerCase().includes(q) ||
-      (t.profiles?.username ?? '').toLowerCase().includes(q)
-  );
-  const filteredAdmins = admins.filter(
-    (a) => a.full_name.toLowerCase().includes(q) || a.username.toLowerCase().includes(q)
-  );
 
   return (
     <View style={styles.container}>
@@ -316,7 +435,7 @@ export default function AdminUsersScreen() {
             ['parents', 'Parents'],
             ['teachers', 'Enseignants'],
             ['admins', 'Admins'],
-            ['resets', `Demandes (${resetRequests.filter((r) => r.status === 'en_attente').length})`],
+            ['resets', `Demandes (${pendingResetsCount})`],
           ] as [TabKey, string][]
         ).map(([key, label]) => (
           <TouchableOpacity
@@ -338,7 +457,7 @@ export default function AdminUsersScreen() {
           style={styles.searchInput}
         />
         {tab === 'students' ? (
-          <TouchableOpacity style={styles.addBtn} onPress={() => openStudentForm()}>
+          <TouchableOpacity style={styles.addBtn} onPress={() => void openStudentForm()}>
             <Ionicons name="add" size={22} color="#FFFFFF" />
           </TouchableOpacity>
         ) : tab === 'parents' ? (
@@ -356,145 +475,166 @@ export default function AdminUsersScreen() {
         ) : null}
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadAll} colors={[Colors.primary]} />}
-      >
-        {tab === 'students' && (
-          <>
-            <PrimaryButton
-              title="Lier un parent à un élève"
-              variant="secondary"
-              icon="link-outline"
-              onPress={() => {
-                setLinkParentId(parents[0]?.id ?? '');
-                setLinkStudentId(students[0]?.id ?? '');
-                setLinkModalOpen(true);
-              }}
-            />
+      {tab === 'students' &&
+        (studentsPager.loading && studentsPager.items.length === 0 ? (
+          <LoadingScreen message="Chargement des élèves..." />
+        ) : (
+          <FlatList
+            data={studentsPager.items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.scrollContent}
+            refreshing={studentsPager.refreshing}
+            onRefresh={studentsPager.refresh}
+            onEndReached={studentsPager.loadMore}
+            onEndReachedThreshold={0.4}
+            ListHeaderComponent={
+              <View style={{ gap: Spacing.md }}>
+                <PrimaryButton
+                  title="Lier un parent à un élève"
+                  variant="secondary"
+                  icon="link-outline"
+                  onPress={() => void openLinkModal()}
+                />
 
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-              <TouchableOpacity
-                style={[styles.filterPill, filterClassId === 'all' && styles.filterPillActive]}
-                onPress={() => setFilterClassId('all')}
-              >
-                <Text style={[styles.filterText, filterClassId === 'all' && styles.filterTextActive]}>
-                  Toutes les classes
-                </Text>
-              </TouchableOpacity>
-              {classes.map((c) => (
-                <TouchableOpacity
-                  key={c.id}
-                  style={[styles.filterPill, filterClassId === c.id && styles.filterPillActive]}
-                  onPress={() => setFilterClassId(c.id)}
-                >
-                  <Text style={[styles.filterText, filterClassId === c.id && styles.filterTextActive]}>
-                    {c.name}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-
-            {filteredStudents.length === 0 ? (
-              <EmptyState title="Aucun élève trouvé" />
-            ) : (
-              filteredStudents.map((st) => {
-                const stLinks = links.filter((l) => l.student_id === st.id);
-                return (
-                  <Card key={st.id} style={styles.itemCard}>
-                    <View style={styles.rowBetween}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.itemTitle}>{st.full_name}</Text>
-                        <Text style={Typography.caption}>
-                          N° {st.student_number} {st.massar_code ? `• Massar : ${st.massar_code}` : ''} •{' '}
-                          {st.academic_levels?.name ?? ''} • {st.classes?.name ?? 'Sans classe'}
-                        </Text>
-                      </View>
-                      <StatusBadge
-                        label={st.is_archived ? 'Archivé' : 'Actif'}
-                        tone={st.is_archived ? 'neutral' : 'success'}
-                      />
-                    </View>
-
-                    {stLinks.length > 0 ? (
-                      <View style={styles.accountBox}>
-                        {stLinks.map((lk) => (
-                          <View key={lk.id} style={styles.linkRow}>
-                            <Text style={styles.accountText}>
-                              {lk.relationship} : {lk.profiles?.full_name ?? 'Parent'} ({lk.profiles?.username})
-                            </Text>
-                            <TouchableOpacity
-                              onPress={() =>
-                                Alert.alert('Confirmer', 'Retirer ce lien parent-élève ?', [
-                                  { text: 'Annuler', style: 'cancel' },
-                                  {
-                                    text: 'Retirer',
-                                    style: 'destructive',
-                                    onPress: async () => {
-                                      await adminService.unlinkParentStudent(lk.id);
-                                      loadAll();
-                                    },
-                                  },
-                                ])
-                              }
-                            >
-                              <Ionicons name="close-circle" size={18} color={Colors.danger} />
-                            </TouchableOpacity>
-                          </View>
-                        ))}
-                      </View>
-                    ) : (
-                      <Text style={[Typography.caption, { color: Colors.warning }]}>
-                        Aucun parent lié pour le moment
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
+                  <TouchableOpacity
+                    style={[styles.filterPill, filterClassId === 'all' && styles.filterPillActive]}
+                    onPress={() => setFilterClassId('all')}
+                  >
+                    <Text style={[styles.filterText, filterClassId === 'all' && styles.filterTextActive]}>
+                      Toutes les classes
+                    </Text>
+                  </TouchableOpacity>
+                  {classes.map((c) => (
+                    <TouchableOpacity
+                      key={c.id}
+                      style={[styles.filterPill, filterClassId === c.id && styles.filterPillActive]}
+                      onPress={() => setFilterClassId(c.id)}
+                    >
+                      <Text style={[styles.filterText, filterClassId === c.id && styles.filterTextActive]}>
+                        {c.name}
                       </Text>
-                    )}
-
-                    <View style={styles.actionsRow}>
-                      <TouchableOpacity style={styles.actionChip} onPress={() => openStudentForm(st)}>
-                        <Text style={styles.actionChipText}>Modifier</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity style={styles.actionChip} onPress={() => openStudentRecord(st)}>
-                        <Text style={styles.actionChipText}>Dossier scolaire</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={styles.actionChip}
-                        onPress={() => {
-                          setLinkParentId(parents[0]?.id ?? '');
-                          setLinkStudentId(st.id);
-                          setLinkModalOpen(true);
-                        }}
-                      >
-                        <Text style={styles.actionChipText}>+ Parent</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={styles.actionChip}
-                        onPress={async () => {
-                          try {
-                            await adminService.archiveStudent(st.id, !st.is_archived);
-                            await loadAll();
-                          } catch (err) {
-                            Alert.alert('Erreur', err instanceof Error ? err.message : 'Action impossible.');
-                          }
-                        }}
-                      >
-                        <Text style={styles.actionChipText}>{st.is_archived ? 'Restaurer' : 'Archiver'}</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </Card>
-                );
-              })
-            )}
-          </>
-        )}
-
-        {tab === 'parents' &&
-          (filteredParents.length === 0 ? (
-            <EmptyState title="Aucun compte parent" />
-          ) : (
-            filteredParents.map((p) => {
-              const pLinks = links.filter((l) => l.parent_id === p.id);
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            }
+            ListEmptyComponent={<EmptyState title="Aucun élève trouvé" />}
+            ListFooterComponent={
+              <PaginatedFooter
+                loadingMore={studentsPager.loadingMore}
+                hasMore={studentsPager.hasMore}
+                itemCount={studentsPager.items.length}
+              />
+            }
+            renderItem={({ item: st }) => {
+              const stLinks = studentLinksMap[st.id] ?? [];
               return (
-                <Card key={p.id} style={styles.itemCard}>
+                <Card style={styles.itemCard}>
+                  <View style={styles.rowBetween}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.itemTitle}>{st.full_name}</Text>
+                      <Text style={Typography.caption}>
+                        N° {st.student_number} {st.massar_code ? `• Massar : ${st.massar_code}` : ''} •{' '}
+                        {st.academic_levels?.name ?? ''} • {st.classes?.name ?? 'Sans classe'}
+                      </Text>
+                    </View>
+                    <StatusBadge
+                      label={st.is_archived ? 'Archivé' : 'Actif'}
+                      tone={st.is_archived ? 'neutral' : 'success'}
+                    />
+                  </View>
+
+                  {stLinks.length > 0 ? (
+                    <View style={styles.accountBox}>
+                      {stLinks.map((lk) => (
+                        <View key={lk.id} style={styles.linkRow}>
+                          <Text style={styles.accountText}>
+                            {lk.relationship} : {lk.profiles?.full_name ?? 'Parent'} ({lk.profiles?.username})
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() =>
+                              Alert.alert('Confirmer', 'Retirer ce lien parent-élève ?', [
+                                { text: 'Annuler', style: 'cancel' },
+                                {
+                                  text: 'Retirer',
+                                  style: 'destructive',
+                                  onPress: async () => {
+                                    await adminService.unlinkParentStudent(lk.id);
+                                    await studentsPager.refresh();
+                                  },
+                                },
+                              ])
+                            }
+                          >
+                            <Ionicons name="close-circle" size={18} color={Colors.danger} />
+                          </TouchableOpacity>
+                        </View>
+                      ))}
+                    </View>
+                  ) : (
+                    <Text style={[Typography.caption, { color: Colors.warning }]}>
+                      Aucun parent lié pour le moment
+                    </Text>
+                  )}
+
+                  <View style={styles.actionsRow}>
+                    <TouchableOpacity style={styles.actionChip} onPress={() => void openStudentForm(st)}>
+                      <Text style={styles.actionChipText}>Modifier</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.actionChip} onPress={() => void openStudentRecord(st)}>
+                      <Text style={styles.actionChipText}>Dossier scolaire</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.actionChip}
+                      onPress={() => void openLinkModal(undefined, st.id)}
+                    >
+                      <Text style={styles.actionChipText}>+ Parent</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.actionChip}
+                      onPress={async () => {
+                        try {
+                          await adminService.archiveStudent(st.id, !st.is_archived);
+                          await studentsPager.refresh();
+                        } catch (err) {
+                          Alert.alert('Erreur', err instanceof Error ? err.message : 'Action impossible.');
+                        }
+                      }}
+                    >
+                      <Text style={styles.actionChipText}>{st.is_archived ? 'Restaurer' : 'Archiver'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                </Card>
+              );
+            }}
+          />
+        ))}
+
+      {tab === 'parents' &&
+        (parentsPager.loading && parentsPager.items.length === 0 ? (
+          <LoadingScreen message="Chargement des parents..." />
+        ) : (
+          <FlatList
+            data={parentsPager.items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.scrollContent}
+            refreshing={parentsPager.refreshing}
+            onRefresh={parentsPager.refresh}
+            onEndReached={parentsPager.loadMore}
+            onEndReachedThreshold={0.4}
+            ListEmptyComponent={<EmptyState title="Aucun compte parent" />}
+            ListFooterComponent={
+              <PaginatedFooter
+                loadingMore={parentsPager.loadingMore}
+                hasMore={parentsPager.hasMore}
+                itemCount={parentsPager.items.length}
+              />
+            }
+            renderItem={({ item: p }) => {
+              const pLinks = parentLinksMap[p.id] ?? [];
+              return (
+                <Card style={styles.itemCard}>
                   <View style={styles.rowBetween}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.itemTitle}>{p.full_name}</Text>
@@ -521,11 +661,7 @@ export default function AdminUsersScreen() {
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={styles.actionChip}
-                      onPress={() => {
-                        setLinkParentId(p.id);
-                        setLinkStudentId(students[0]?.id ?? '');
-                        setLinkModalOpen(true);
-                      }}
+                      onPress={() => void openLinkModal(p.id)}
                     >
                       <Text style={styles.actionChipText}>+ Enfant</Text>
                     </TouchableOpacity>
@@ -535,7 +671,7 @@ export default function AdminUsersScreen() {
                     >
                       <Text style={styles.actionChipText}>Mot de passe</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={styles.actionChip} onPress={() => handleToggleActive(p)}>
+                    <TouchableOpacity style={styles.actionChip} onPress={() => void handleToggleActive(p)}>
                       <Text style={[styles.actionChipText, { color: p.is_active ? Colors.danger : Colors.success }]}>
                         {p.is_active ? 'Désactiver' : 'Activer'}
                       </Text>
@@ -543,19 +679,36 @@ export default function AdminUsersScreen() {
                   </View>
                 </Card>
               );
-            })
-          ))}
+            }}
+          />
+        ))}
 
-        {tab === 'teachers' &&
-          (filteredTeachers.length === 0 ? (
-            <EmptyState title="Aucun enseignant" />
-          ) : (
-            filteredTeachers.map((t) => {
+      {tab === 'teachers' &&
+        (teachersPager.loading && teachersPager.items.length === 0 ? (
+          <LoadingScreen message="Chargement des enseignants..." />
+        ) : (
+          <FlatList
+            data={teachersPager.items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.scrollContent}
+            refreshing={teachersPager.refreshing}
+            onRefresh={teachersPager.refresh}
+            onEndReached={teachersPager.loadMore}
+            onEndReachedThreshold={0.4}
+            ListEmptyComponent={<EmptyState title="Aucun enseignant" />}
+            ListFooterComponent={
+              <PaginatedFooter
+                loadingMore={teachersPager.loadingMore}
+                hasMore={teachersPager.hasMore}
+                itemCount={teachersPager.items.length}
+              />
+            }
+            renderItem={({ item: t }) => {
               const p = t.profiles;
               if (!p) return null;
-              const tAssigns = assignments.filter((a) => a.teacher_id === t.id);
+              const tAssigns = teacherAssignmentsMap[t.id] ?? [];
               return (
-                <Card key={t.id} style={styles.itemCard}>
+                <Card style={styles.itemCard}>
                   <View style={styles.rowBetween}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.itemTitle}>{p.full_name}</Text>
@@ -602,7 +755,7 @@ export default function AdminUsersScreen() {
                     >
                       <Text style={styles.actionChipText}>Mot de passe</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={styles.actionChip} onPress={() => handleToggleActive(p)}>
+                    <TouchableOpacity style={styles.actionChip} onPress={() => void handleToggleActive(p)}>
                       <Text style={[styles.actionChipText, { color: p.is_active ? Colors.danger : Colors.success }]}>
                         {p.is_active ? 'Désactiver' : 'Activer'}
                       </Text>
@@ -610,15 +763,32 @@ export default function AdminUsersScreen() {
                   </View>
                 </Card>
               );
-            })
-          ))}
+            }}
+          />
+        ))}
 
-        {tab === 'admins' &&
-          (filteredAdmins.length === 0 ? (
-            <EmptyState title="Aucun administrateur" />
-          ) : (
-            filteredAdmins.map((a) => (
-              <Card key={a.id} style={styles.itemCard}>
+      {tab === 'admins' &&
+        (adminsPager.loading && adminsPager.items.length === 0 ? (
+          <LoadingScreen message="Chargement des administrateurs..." />
+        ) : (
+          <FlatList
+            data={adminsPager.items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.scrollContent}
+            refreshing={adminsPager.refreshing}
+            onRefresh={adminsPager.refresh}
+            onEndReached={adminsPager.loadMore}
+            onEndReachedThreshold={0.4}
+            ListEmptyComponent={<EmptyState title="Aucun administrateur" />}
+            ListFooterComponent={
+              <PaginatedFooter
+                loadingMore={adminsPager.loadingMore}
+                hasMore={adminsPager.hasMore}
+                itemCount={adminsPager.items.length}
+              />
+            }
+            renderItem={({ item: a }) => (
+              <Card style={styles.itemCard}>
                 <View style={styles.rowBetween}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.itemTitle}>{a.full_name}</Text>
@@ -641,22 +811,39 @@ export default function AdminUsersScreen() {
                   >
                     <Text style={styles.actionChipText}>Mot de passe</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity style={styles.actionChip} onPress={() => handleToggleActive(a)}>
+                  <TouchableOpacity style={styles.actionChip} onPress={() => void handleToggleActive(a)}>
                     <Text style={[styles.actionChipText, { color: a.is_active ? Colors.danger : Colors.success }]}>
                       {a.is_active ? 'Désactiver' : 'Activer'}
                     </Text>
                   </TouchableOpacity>
                 </View>
               </Card>
-            ))
-          ))}
+            )}
+          />
+        ))}
 
-        {tab === 'resets' &&
-          (resetRequests.length === 0 ? (
-            <EmptyState title="Aucune demande de réinitialisation" />
-          ) : (
-            resetRequests.map((req) => (
-              <Card key={req.id} style={styles.itemCard}>
+      {tab === 'resets' &&
+        (resetsPager.loading && resetsPager.items.length === 0 ? (
+          <LoadingScreen message="Chargement des demandes..." />
+        ) : (
+          <FlatList
+            data={resetsPager.items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.scrollContent}
+            refreshing={resetsPager.refreshing}
+            onRefresh={resetsPager.refresh}
+            onEndReached={resetsPager.loadMore}
+            onEndReachedThreshold={0.4}
+            ListEmptyComponent={<EmptyState title="Aucune demande de réinitialisation" />}
+            ListFooterComponent={
+              <PaginatedFooter
+                loadingMore={resetsPager.loadingMore}
+                hasMore={resetsPager.hasMore}
+                itemCount={resetsPager.items.length}
+              />
+            }
+            renderItem={({ item: req }) => (
+              <Card style={styles.itemCard}>
                 <View style={styles.rowBetween}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.itemTitle}>{req.profiles?.full_name ?? req.username}</Text>
@@ -677,9 +864,9 @@ export default function AdminUsersScreen() {
                   />
                 ) : null}
               </Card>
-            ))
-          ))}
-      </ScrollView>
+            )}
+          />
+        ))}
 
       {/* Modal Élève */}
       <AppModal
@@ -820,16 +1007,14 @@ export default function AdminUsersScreen() {
           label="Parent"
           required
           value={linkParentId}
-          options={parents.map((p) => ({ value: p.id, label: `${p.full_name} (${p.username})` }))}
+          options={pickerParents.map((p) => ({ value: p.id, label: `${p.full_name} (${p.username})` }))}
           onChange={setLinkParentId}
         />
         <SelectField
           label="Élève"
           required
           value={linkStudentId}
-          options={students
-            .filter((s) => !s.is_archived)
-            .map((s) => ({ value: s.id, label: `${s.full_name} (${s.student_number})` }))}
+          options={pickerStudents.map((s) => ({ value: s.id, label: `${s.full_name} (${s.student_number})` }))}
           onChange={setLinkStudentId}
         />
         <SelectField

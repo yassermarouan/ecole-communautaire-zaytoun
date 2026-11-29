@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import {
   Alert,
-  RefreshControl,
+  FlatList,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,6 +11,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { adminService } from '../../src/services/adminService';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
+import { usePaginatedList } from '../../src/lib/usePaginatedList';
 import { DAY_OF_WEEK_LABELS } from '../../src/lib/format';
 import { Colors, Radius, Spacing, Typography } from '../../src/lib/theme';
 import {
@@ -18,6 +19,8 @@ import {
   Card,
   EmptyState,
   FormField,
+  LoadingScreen,
+  PaginatedFooter,
   PrimaryButton,
   SelectField,
   StatusBadge,
@@ -40,11 +43,10 @@ export default function AdminAcademicsScreen() {
 
   const [levels, setLevels] = useState<AcademicLevel[]>([]);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
-  const [students, setStudents] = useState<Student[]>([]);
+  const [classStudentCounts, setClassStudentCounts] = useState<Record<string, number>>({});
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [assignments, setAssignments] = useState<TeacherAssignment[]>([]);
-  const [timetable, setTimetable] = useState<TimetableEntry[]>([]);
 
   const [filterClassId, setFilterClassId] = useState<string>('all');
 
@@ -57,6 +59,8 @@ export default function AdminAcademicsScreen() {
   const [cCapacity, setCCapacity] = useState('30');
 
   const [rosterClass, setRosterClass] = useState<SchoolClass | null>(null);
+  const [rosterStudents, setRosterStudents] = useState<Student[]>([]);
+  const [rosterLoading, setRosterLoading] = useState(false);
 
   // Subject modal
   const [subjectModal, setSubjectModal] = useState(false);
@@ -83,49 +87,115 @@ export default function AdminAcademicsScreen() {
 
   const [saving, setSaving] = useState(false);
 
-  const loadData = useCallback(async () => {
+  const loadActiveTabData = useCallback(async () => {
     setLoading(true);
     try {
-      const [lvl, cls, st, sub, tea, ass, tt] = await Promise.all([
-        adminService.getAcademicLevels(),
-        adminService.getClasses(),
-        adminService.getStudents(false),
-        adminService.getSubjects(),
-        adminService.getTeachers(),
-        adminService.getTeacherAssignments(),
-        adminService.getTimetableEntries(),
-      ]);
-      setLevels(lvl);
-      setClasses(cls);
-      setStudents(st);
-      setSubjects(sub);
-      setTeachers(tea);
-      setAssignments(ass);
-      setTimetable(tt);
+      if (tab === 'classes') {
+        const [cls, counts, ass] = await Promise.all([
+          adminService.getClasses(),
+          adminService.getClassStudentCounts(),
+          adminService.getTeacherAssignments(),
+        ]);
+        setClasses(cls);
+        setClassStudentCounts(counts);
+        setAssignments(ass);
+      } else if (tab === 'subjects') {
+        const [lvl, sub, ass] = await Promise.all([
+          adminService.getAcademicLevels(),
+          adminService.getSubjects(),
+          adminService.getTeacherAssignments(),
+        ]);
+        setLevels(lvl);
+        setSubjects(sub);
+        setAssignments(ass);
+      } else {
+        const cls = await adminService.getClasses();
+        setClasses(cls);
+      }
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [tab]);
 
-  useAsyncLoad(loadData);
+  useAsyncLoad(loadActiveTabData);
 
-  const openClassForm = (cls?: SchoolClass) => {
-    if (cls) {
-      setEditingClass(cls);
-      setCName(cls.name);
-      setCLevelId(cls.academic_level_id);
-      setCYear(cls.school_year);
-      setCCapacity(String(cls.capacity));
-    } else {
-      setEditingClass(null);
-      setCName('');
-      setCLevelId(levels[0]?.id ?? '');
-      setCYear('2026-2027');
-      setCCapacity('30');
+  const assignmentsPager = usePaginatedList<TeacherAssignment>({
+    pageSize: 25,
+    enabled: tab === 'assignments',
+    deps: [filterClassId],
+    fetcher: useCallback(
+      ({ offset, limit }) =>
+        adminService.getTeacherAssignmentsPage({ offset, limit, classId: filterClassId }),
+      [filterClassId]
+    ),
+  });
+
+  const timetablePager = usePaginatedList<TimetableEntry>({
+    pageSize: 25,
+    enabled: tab === 'timetable',
+    deps: [filterClassId],
+    fetcher: useCallback(
+      ({ offset, limit }) =>
+        adminService.getTimetableEntriesPage({ offset, limit, classId: filterClassId }),
+      [filterClassId]
+    ),
+  });
+
+  const ensureLevelsLoaded = async () => {
+    if (levels.length > 0) return levels;
+    const lvl = await adminService.getAcademicLevels();
+    setLevels(lvl);
+    return lvl;
+  };
+
+  const ensurePickerDataLoaded = async () => {
+    const [cls, tea, sub] = await Promise.all([
+      classes.length > 0 ? Promise.resolve(classes) : adminService.getClasses(),
+      teachers.length > 0 ? Promise.resolve(teachers) : adminService.getTeachers(),
+      subjects.length > 0 ? Promise.resolve(subjects) : adminService.getSubjects(),
+    ]);
+    setClasses(cls);
+    setTeachers(tea);
+    setSubjects(sub);
+    return { cls, tea, sub };
+  };
+
+  const openClassRoster = async (cls: SchoolClass) => {
+    setRosterClass(cls);
+    setRosterStudents([]);
+    setRosterLoading(true);
+    try {
+      const list = await adminService.getClassRoster(cls.id);
+      setRosterStudents(list);
+    } catch (err) {
+      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+    } finally {
+      setRosterLoading(false);
     }
-    setClassModal(true);
+  };
+
+  const openClassForm = async (cls?: SchoolClass) => {
+    try {
+      const lvl = await ensureLevelsLoaded();
+      if (cls) {
+        setEditingClass(cls);
+        setCName(cls.name);
+        setCLevelId(cls.academic_level_id);
+        setCYear(cls.school_year);
+        setCCapacity(String(cls.capacity));
+      } else {
+        setEditingClass(null);
+        setCName('');
+        setCLevelId(lvl[0]?.id ?? '');
+        setCYear('2026-2027');
+        setCCapacity('30');
+      }
+      setClassModal(true);
+    } catch (err) {
+      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+    }
   };
 
   const handleSaveClass = async () => {
@@ -143,7 +213,7 @@ export default function AdminAcademicsScreen() {
         capacity: Math.max(1, parseInt(cCapacity, 10) || 30),
       });
       setClassModal(false);
-      await loadData();
+      await loadActiveTabData();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Sauvegarde impossible.');
     } finally {
@@ -151,19 +221,24 @@ export default function AdminAcademicsScreen() {
     }
   };
 
-  const openSubjectForm = (sub?: Subject) => {
-    if (sub) {
-      setEditingSubject(sub);
-      setSName(sub.name);
-      setSLevelId(sub.academic_level_id);
-      setSCode(sub.code ?? '');
-    } else {
-      setEditingSubject(null);
-      setSName('');
-      setSLevelId(levels[0]?.id ?? '');
-      setSCode('');
+  const openSubjectForm = async (sub?: Subject) => {
+    try {
+      const lvl = await ensureLevelsLoaded();
+      if (sub) {
+        setEditingSubject(sub);
+        setSName(sub.name);
+        setSLevelId(sub.academic_level_id);
+        setSCode(sub.code ?? '');
+      } else {
+        setEditingSubject(null);
+        setSName('');
+        setSLevelId(lvl[0]?.id ?? '');
+        setSCode('');
+      }
+      setSubjectModal(true);
+    } catch (err) {
+      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
     }
-    setSubjectModal(true);
   };
 
   const handleSaveSubject = async () => {
@@ -188,7 +263,7 @@ export default function AdminAcademicsScreen() {
         });
       }
       setSubjectModal(false);
-      await loadData();
+      await loadActiveTabData();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Enregistrement impossible.');
     } finally {
@@ -196,11 +271,28 @@ export default function AdminAcademicsScreen() {
     }
   };
 
-  const openAssignForm = (presetClassId?: string, presetSubjectId?: string) => {
-    setATeacherId(teachers[0]?.id ?? '');
-    setAClassId(presetClassId ?? classes[0]?.id ?? '');
-    setASubjectId(presetSubjectId ?? '');
-    setAssignModal(true);
+  const openAssignForm = async (presetClassId?: string, presetSubjectId?: string) => {
+    try {
+      const { cls, tea } = await ensurePickerDataLoaded();
+      setATeacherId(tea[0]?.id ?? '');
+      setAClassId(presetClassId ?? cls[0]?.id ?? '');
+      setASubjectId(presetSubjectId ?? '');
+      setAssignModal(true);
+    } catch (err) {
+      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+    }
+  };
+
+  const openTimetableForm = async () => {
+    try {
+      const { cls, tea } = await ensurePickerDataLoaded();
+      setTtClassId(filterClassId !== 'all' ? filterClassId : cls[0]?.id ?? '');
+      setTtTeacherId(tea[0]?.id ?? '');
+      setTtSubjectId('');
+      setTtModal(true);
+    } catch (err) {
+      Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
+    }
   };
 
   const handleCreateAssignment = async () => {
@@ -212,7 +304,7 @@ export default function AdminAcademicsScreen() {
       setSaving(true);
       await adminService.createTeacherAssignment(aTeacherId, aSubjectId, aClassId);
       setAssignModal(false);
-      await loadData();
+      await Promise.all([loadActiveTabData(), assignmentsPager.refresh()]);
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Affectation impossible.');
     } finally {
@@ -237,7 +329,7 @@ export default function AdminAcademicsScreen() {
         room: ttRoom.trim() || undefined,
       });
       setTtModal(false);
-      await loadData();
+      await timetablePager.refresh();
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Ajout impossible.');
     } finally {
@@ -247,10 +339,30 @@ export default function AdminAcademicsScreen() {
 
   const selectedClassObj = classes.find((c) => c.id === aClassId);
   const ttClassObj = classes.find((c) => c.id === ttClassId);
-  const filteredAssignments =
-    filterClassId === 'all' ? assignments : assignments.filter((a) => a.class_id === filterClassId);
-  const filteredTimetable =
-    filterClassId === 'all' ? timetable : timetable.filter((t) => t.class_id === filterClassId);
+
+  const renderClassFilterHeader = () => (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
+      <TouchableOpacity
+        style={[styles.filterPill, filterClassId === 'all' && styles.filterPillActive]}
+        onPress={() => setFilterClassId('all')}
+      >
+        <Text style={[styles.filterText, filterClassId === 'all' && styles.filterTextActive]}>
+          Toutes les classes
+        </Text>
+      </TouchableOpacity>
+      {classes.map((c) => (
+        <TouchableOpacity
+          key={c.id}
+          style={[styles.filterPill, filterClassId === c.id && styles.filterPillActive]}
+          onPress={() => setFilterClassId(c.id)}
+        >
+          <Text style={[styles.filterText, filterClassId === c.id && styles.filterTextActive]}>
+            {c.name}
+          </Text>
+        </TouchableOpacity>
+      ))}
+    </ScrollView>
+  );
 
   return (
     <View style={styles.container}>
@@ -273,235 +385,250 @@ export default function AdminAcademicsScreen() {
         ))}
       </View>
 
-      <ScrollView
-        contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={loadData} colors={[Colors.primary]} />}
-      >
-        {tab === 'classes' && (
-          <>
-            <PrimaryButton title="Créer une classe" icon="add-circle-outline" onPress={() => openClassForm()} />
-            {classes.length === 0 ? (
-              <EmptyState title="Aucune classe enregistrée" />
-            ) : (
-              classes.map((cls) => {
-                const count = students.filter((s) => s.class_id === cls.id).length;
-                const clsAssigns = assignments.filter((a) => a.class_id === cls.id);
-                const uniqueTeachersCount = new Set(clsAssigns.map((a) => a.teacher_id)).size;
-                return (
-                  <Card key={cls.id} style={styles.card}>
-                    <View style={styles.rowBetween}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.title}>{cls.name}</Text>
-                        <Text style={Typography.caption}>
-                          {cls.academic_levels?.name} • Année {cls.school_year}
-                        </Text>
-                      </View>
-                      <StatusBadge label={`${count}/${cls.capacity} élèves`} tone="info" />
-                    </View>
+      {tab === 'classes' && (
+        <FlatList
+          data={classes}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.content}
+          refreshing={loading}
+          onRefresh={() => void loadActiveTabData()}
+          ListHeaderComponent={
+            <PrimaryButton title="Créer une classe" icon="add-circle-outline" onPress={() => void openClassForm()} />
+          }
+          ListEmptyComponent={<EmptyState title="Aucune classe enregistrée" />}
+          renderItem={({ item: cls }) => {
+            const count = classStudentCounts[cls.id] ?? 0;
+            const clsAssigns = assignments.filter((a) => a.class_id === cls.id);
+            const uniqueTeachersCount = new Set(clsAssigns.map((a) => a.teacher_id)).size;
+            return (
+              <Card style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.title}>{cls.name}</Text>
                     <Text style={Typography.caption}>
-                      {clsAssigns.length} matière(s) attribuée(s) • {uniqueTeachersCount} enseignant(s)
+                      {cls.academic_levels?.name} • Année {cls.school_year}
                     </Text>
-                    <View style={styles.actionsRow}>
-                      <TouchableOpacity style={styles.chip} onPress={() => setRosterClass(cls)}>
-                        <Text style={styles.chipText}>Détails & Équipe</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity style={styles.chip} onPress={() => openAssignForm(cls.id)}>
-                        <Text style={styles.chipText}>+ Matière / Prof</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity style={styles.chip} onPress={() => openClassForm(cls)}>
-                        <Text style={styles.chipText}>Modifier</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={styles.chip}
-                        onPress={() =>
-                          Alert.alert('Supprimer', `Supprimer la classe ${cls.name} ?`, [
-                            { text: 'Annuler', style: 'cancel' },
-                            {
-                              text: 'Supprimer',
-                              style: 'destructive',
-                              onPress: async () => {
-                                await adminService.deleteClass(cls.id);
-                                loadData();
-                              },
-                            },
-                          ])
-                        }
-                      >
-                        <Text style={[styles.chipText, { color: Colors.danger }]}>Supprimer</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </Card>
-                );
-              })
-            )}
-          </>
-        )}
-
-        {tab === 'subjects' && (
-          <>
-            <PrimaryButton title="Ajouter une matière" icon="book-outline" onPress={() => openSubjectForm()} />
-            {levels.map((lvl) => {
-              const lvlSubjects = subjects.filter((s) => s.academic_level_id === lvl.id);
-              return (
-                <Card key={lvl.id} style={styles.card}>
-                  <Text style={styles.title}>{lvl.name}</Text>
-                  {lvlSubjects.length === 0 ? (
-                    <Text style={Typography.caption}>Aucune matière configurée.</Text>
-                  ) : (
-                    lvlSubjects.map((sub) => {
-                      const subTeachers = assignments.filter((a) => a.subject_id === sub.id);
-                      return (
-                        <View key={sub.id} style={styles.subRow}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={Typography.body}>
-                              • {sub.name} {sub.code ? `(${sub.code})` : ''}
-                            </Text>
-                            <Text style={Typography.caption}>
-                              {subTeachers.length > 0
-                                ? `${subTeachers.length} classe(s) attribuée(s)`
-                                : 'Aucun enseignant attribué'}
-                            </Text>
-                          </View>
-                          <View style={{ flexDirection: 'row', gap: 12 }}>
-                            <TouchableOpacity onPress={() => openSubjectForm(sub)}>
-                              <Ionicons name="create-outline" size={18} color={Colors.primary} />
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              onPress={() =>
-                                Alert.alert('Supprimer', `Supprimer la matière ${sub.name} ?`, [
-                                  { text: 'Annuler', style: 'cancel' },
-                                  {
-                                    text: 'Supprimer',
-                                    style: 'destructive',
-                                    onPress: async () => {
-                                      await adminService.deleteSubject(sub.id);
-                                      loadData();
-                                    },
-                                  },
-                                ])
-                              }
-                            >
-                              <Ionicons name="trash-outline" size={18} color={Colors.danger} />
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-                      );
-                    })
-                  )}
-                </Card>
-              );
-            })}
-          </>
-        )}
-
-        {(tab === 'assignments' || tab === 'timetable') && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-            <TouchableOpacity
-              style={[styles.filterPill, filterClassId === 'all' && styles.filterPillActive]}
-              onPress={() => setFilterClassId('all')}
-            >
-              <Text style={[styles.filterText, filterClassId === 'all' && styles.filterTextActive]}>
-                Toutes les classes
-              </Text>
-            </TouchableOpacity>
-            {classes.map((c) => (
-              <TouchableOpacity
-                key={c.id}
-                style={[styles.filterPill, filterClassId === c.id && styles.filterPillActive]}
-                onPress={() => setFilterClassId(c.id)}
-              >
-                <Text style={[styles.filterText, filterClassId === c.id && styles.filterTextActive]}>
-                  {c.name}
+                  </View>
+                  <StatusBadge label={`${count}/${cls.capacity} élèves`} tone="info" />
+                </View>
+                <Text style={Typography.caption}>
+                  {clsAssigns.length} matière(s) attribuée(s) • {uniqueTeachersCount} enseignant(s)
                 </Text>
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
-        )}
+                <View style={styles.actionsRow}>
+                  <TouchableOpacity style={styles.chip} onPress={() => void openClassRoster(cls)}>
+                    <Text style={styles.chipText}>Détails & Équipe</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.chip} onPress={() => void openAssignForm(cls.id)}>
+                    <Text style={styles.chipText}>+ Matière / Prof</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.chip} onPress={() => void openClassForm(cls)}>
+                    <Text style={styles.chipText}>Modifier</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.chip}
+                    onPress={() =>
+                      Alert.alert('Supprimer', `Supprimer la classe ${cls.name} ?`, [
+                        { text: 'Annuler', style: 'cancel' },
+                        {
+                          text: 'Supprimer',
+                          style: 'destructive',
+                          onPress: async () => {
+                            await adminService.deleteClass(cls.id);
+                            await loadActiveTabData();
+                          },
+                        },
+                      ])
+                    }
+                  >
+                    <Text style={[styles.chipText, { color: Colors.danger }]}>Supprimer</Text>
+                  </TouchableOpacity>
+                </View>
+              </Card>
+            );
+          }}
+        />
+      )}
 
-        {tab === 'assignments' && (
-          <>
-            <PrimaryButton
-              title="Affecter un enseignant à une matière"
-              icon="person-add-outline"
-              onPress={() => openAssignForm()}
-            />
-            {filteredAssignments.length === 0 ? (
-              <EmptyState title="Aucune affectation définie" />
-            ) : (
-              filteredAssignments.map((a) => (
-                <Card key={a.id} style={styles.card}>
-                  <View style={styles.rowBetween}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.title}>{a.subjects?.name ?? 'Matière'}</Text>
-                      <Text style={Typography.caption}>
-                        Enseignant : {a.teachers?.profiles?.full_name ?? '—'} • {a.classes?.name}
-                      </Text>
-                    </View>
-                    <TouchableOpacity
-                      onPress={async () => {
-                        try {
-                          await adminService.deleteTeacherAssignment(a.id);
-                          await loadData();
-                        } catch (err) {
-                          Alert.alert('Erreur', err instanceof Error ? err.message : 'Suppression impossible.');
-                        }
-                      }}
-                    >
-                      <Ionicons name="trash-outline" size={20} color={Colors.danger} />
-                    </TouchableOpacity>
-                  </View>
-                </Card>
-              ))
-            )}
-          </>
-        )}
+      {tab === 'subjects' && (
+        <FlatList
+          data={levels}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.content}
+          refreshing={loading}
+          onRefresh={() => void loadActiveTabData()}
+          ListHeaderComponent={
+            <PrimaryButton title="Ajouter une matière" icon="book-outline" onPress={() => void openSubjectForm()} />
+          }
+          renderItem={({ item: lvl }) => {
+            const lvlSubjects = subjects.filter((s) => s.academic_level_id === lvl.id);
+            return (
+              <Card style={styles.card}>
+                <Text style={styles.title}>{lvl.name}</Text>
+                {lvlSubjects.length === 0 ? (
+                  <Text style={Typography.caption}>Aucune matière configurée.</Text>
+                ) : (
+                  lvlSubjects.map((sub) => {
+                    const subTeachers = assignments.filter((a) => a.subject_id === sub.id);
+                    return (
+                      <View key={sub.id} style={styles.subRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={Typography.body}>
+                            • {sub.name} {sub.code ? `(${sub.code})` : ''}
+                          </Text>
+                          <Text style={Typography.caption}>
+                            {subTeachers.length > 0
+                              ? `${subTeachers.length} classe(s) attribuée(s)`
+                              : 'Aucun enseignant attribué'}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', gap: 12 }}>
+                          <TouchableOpacity onPress={() => void openSubjectForm(sub)}>
+                            <Ionicons name="create-outline" size={18} color={Colors.primary} />
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() =>
+                              Alert.alert('Supprimer', `Supprimer la matière ${sub.name} ?`, [
+                                { text: 'Annuler', style: 'cancel' },
+                                {
+                                  text: 'Supprimer',
+                                  style: 'destructive',
+                                  onPress: async () => {
+                                    await adminService.deleteSubject(sub.id);
+                                    await loadActiveTabData();
+                                  },
+                                },
+                              ])
+                            }
+                          >
+                            <Ionicons name="trash-outline" size={18} color={Colors.danger} />
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </Card>
+            );
+          }}
+        />
+      )}
 
-        {tab === 'timetable' && (
-          <>
-            <PrimaryButton
-              title="Ajouter une séance à l'emploi du temps"
-              icon="time-outline"
-              onPress={() => {
-                setTtClassId(filterClassId !== 'all' ? filterClassId : classes[0]?.id ?? '');
-                setTtTeacherId(teachers[0]?.id ?? '');
-                setTtSubjectId('');
-                setTtModal(true);
-              }}
-            />
-            {filteredTimetable.length === 0 ? (
-              <EmptyState title="Aucune séance planifiée" />
-            ) : (
-              filteredTimetable.map((slot) => (
-                <Card key={slot.id} style={styles.card}>
-                  <View style={styles.rowBetween}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.title}>
-                        {DAY_OF_WEEK_LABELS[slot.day_of_week]} • {slot.start_time} – {slot.end_time}
-                      </Text>
-                      <Text style={Typography.caption}>
-                        {slot.classes?.name} • {slot.subjects?.name} • Prof. {slot.teachers?.profiles?.full_name}
-                        {slot.room ? ` • Salle ${slot.room}` : ''}
-                      </Text>
-                    </View>
-                    <TouchableOpacity
-                      onPress={async () => {
-                        try {
-                          await adminService.deleteTimetableEntry(slot.id);
-                          await loadData();
-                        } catch (err) {
-                          Alert.alert('Erreur', err instanceof Error ? err.message : 'Suppression impossible.');
-                        }
-                      }}
-                    >
-                      <Ionicons name="trash-outline" size={20} color={Colors.danger} />
-                    </TouchableOpacity>
+      {tab === 'assignments' &&
+        (assignmentsPager.loading && assignmentsPager.items.length === 0 ? (
+          <LoadingScreen message="Chargement des affectations..." />
+        ) : (
+          <FlatList
+            data={assignmentsPager.items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.content}
+            refreshing={assignmentsPager.refreshing}
+            onRefresh={assignmentsPager.refresh}
+            onEndReached={assignmentsPager.loadMore}
+            onEndReachedThreshold={0.4}
+            ListHeaderComponent={
+              <View style={{ gap: Spacing.md }}>
+                {renderClassFilterHeader()}
+                <PrimaryButton
+                  title="Affecter un enseignant à une matière"
+                  icon="person-add-outline"
+                  onPress={() => void openAssignForm()}
+                />
+              </View>
+            }
+            ListEmptyComponent={<EmptyState title="Aucune affectation définie" />}
+            ListFooterComponent={
+              <PaginatedFooter
+                loadingMore={assignmentsPager.loadingMore}
+                hasMore={assignmentsPager.hasMore}
+                itemCount={assignmentsPager.items.length}
+              />
+            }
+            renderItem={({ item: a }) => (
+              <Card style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.title}>{a.subjects?.name ?? 'Matière'}</Text>
+                    <Text style={Typography.caption}>
+                      Enseignant : {a.teachers?.profiles?.full_name ?? '—'} • {a.classes?.name}
+                    </Text>
                   </View>
-                </Card>
-              ))
+                  <TouchableOpacity
+                    onPress={async () => {
+                      try {
+                        await adminService.deleteTeacherAssignment(a.id);
+                        await Promise.all([loadActiveTabData(), assignmentsPager.refresh()]);
+                      } catch (err) {
+                        Alert.alert('Erreur', err instanceof Error ? err.message : 'Suppression impossible.');
+                      }
+                    }}
+                  >
+                    <Ionicons name="trash-outline" size={20} color={Colors.danger} />
+                  </TouchableOpacity>
+                </View>
+              </Card>
             )}
-          </>
-        )}
-      </ScrollView>
+          />
+        ))}
+
+      {tab === 'timetable' &&
+        (timetablePager.loading && timetablePager.items.length === 0 ? (
+          <LoadingScreen message="Chargement de l'emploi du temps..." />
+        ) : (
+          <FlatList
+            data={timetablePager.items}
+            keyExtractor={(item) => item.id}
+            contentContainerStyle={styles.content}
+            refreshing={timetablePager.refreshing}
+            onRefresh={timetablePager.refresh}
+            onEndReached={timetablePager.loadMore}
+            onEndReachedThreshold={0.4}
+            ListHeaderComponent={
+              <View style={{ gap: Spacing.md }}>
+                {renderClassFilterHeader()}
+                <PrimaryButton
+                  title="Ajouter une séance à l'emploi du temps"
+                  icon="time-outline"
+                  onPress={() => void openTimetableForm()}
+                />
+              </View>
+            }
+            ListEmptyComponent={<EmptyState title="Aucune séance planifiée" />}
+            ListFooterComponent={
+              <PaginatedFooter
+                loadingMore={timetablePager.loadingMore}
+                hasMore={timetablePager.hasMore}
+                itemCount={timetablePager.items.length}
+              />
+            }
+            renderItem={({ item: slot }) => (
+              <Card style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.title}>
+                      {DAY_OF_WEEK_LABELS[slot.day_of_week]} • {slot.start_time} – {slot.end_time}
+                    </Text>
+                    <Text style={Typography.caption}>
+                      {slot.classes?.name} • {slot.subjects?.name} • Prof. {slot.teachers?.profiles?.full_name}
+                      {slot.room ? ` • Salle ${slot.room}` : ''}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={async () => {
+                      try {
+                        await adminService.deleteTimetableEntry(slot.id);
+                        await timetablePager.refresh();
+                      } catch (err) {
+                        Alert.alert('Erreur', err instanceof Error ? err.message : 'Suppression impossible.');
+                      }
+                    }}
+                  >
+                    <Ionicons name="trash-outline" size={20} color={Colors.danger} />
+                  </TouchableOpacity>
+                </View>
+              </Card>
+            )}
+          />
+        ))}
 
       {/* Modals */}
       <AppModal
@@ -545,7 +672,7 @@ export default function AdminAcademicsScreen() {
                   onPress={async () => {
                     try {
                       await adminService.deleteTeacherAssignment(a.id);
-                      await loadData();
+                      await loadActiveTabData();
                     } catch (err) {
                       Alert.alert('Erreur', err instanceof Error ? err.message : 'Suppression impossible.');
                     }
@@ -562,20 +689,20 @@ export default function AdminAcademicsScreen() {
           onPress={() => {
             const id = rosterClass?.id;
             setRosterClass(null);
-            if (id) openAssignForm(id);
+            if (id) void openAssignForm(id);
           }}
         />
         <Text style={Typography.subtitle}>Élèves inscrits</Text>
-        {students.filter((s) => s.class_id === rosterClass?.id).length === 0 ? (
+        {rosterLoading ? (
+          <Text style={Typography.caption}>Chargement des élèves...</Text>
+        ) : rosterStudents.length === 0 ? (
           <Text style={Typography.caption}>Aucun élève inscrit dans cette classe.</Text>
         ) : (
-          students
-            .filter((s) => s.class_id === rosterClass?.id)
-            .map((s) => (
-              <Text key={s.id} style={Typography.body}>
-                • {s.full_name} ({s.student_number})
-              </Text>
-            ))
+          rosterStudents.map((s) => (
+            <Text key={s.id} style={Typography.body}>
+              • {s.full_name} ({s.student_number})
+            </Text>
+          ))
         )}
         <PrimaryButton title="Fermer" onPress={() => setRosterClass(null)} />
       </AppModal>
