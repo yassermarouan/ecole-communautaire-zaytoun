@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/lib/auth';
+import { realtimeHub } from '../../src/lib/realtime';
 import { usePaginatedList } from '../../src/lib/usePaginatedList';
 import { supabase } from '../../src/lib/supabase';
 import { sharedService } from '../../src/services/sharedService';
@@ -67,31 +68,20 @@ export default function ChatScreen() {
   });
 
   useEffect(() => {
-    if (!profileId || !userId) return;
-    const channel = supabase
-      .channel(`chat:${profileId}:${userId}`)
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'messages' },
-        (payload) => {
-          const msg = payload.new as ChatMessage;
-          const isRelevant =
-            (msg.sender_id === profileId && msg.receiver_id === userId) ||
-            (msg.sender_id === userId && msg.receiver_id === profileId);
-          if (isRelevant) {
-            // Newest-first order for inverted FlatList
-            setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [msg, ...prev]));
-            if (msg.sender_id === userId) {
-              sharedService.markConversationRead(userId);
-            }
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    if (!profileId || !userId) return undefined;
+    return realtimeHub.onMessage((eventType, msg) => {
+      if (eventType !== 'INSERT') return;
+      const isRelevant =
+        (msg.sender_id === profileId && msg.receiver_id === userId) ||
+        (msg.sender_id === userId && msg.receiver_id === profileId);
+      if (!isRelevant) return;
+      setMessages((prev) =>
+        prev.some((m) => m.id === msg.id) ? prev : [msg, ...prev].slice(0, 120)
+      );
+      if (msg.sender_id === userId) {
+        void sharedService.markConversationRead(userId);
+      }
+    });
   }, [profileId, userId, setMessages]);
 
   const handleSend = async () => {

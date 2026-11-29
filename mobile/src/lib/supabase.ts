@@ -54,6 +54,12 @@ export const supabase = createClient(
       persistSession: true,
       detectSessionInUrl: false,
     },
+    realtime: {
+      params: {
+        eventsPerSecond: 10,
+      },
+      heartbeatIntervalMs: 25000,
+    },
   }
 );
 

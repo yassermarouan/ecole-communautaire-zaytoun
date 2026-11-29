@@ -5,12 +5,15 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { AuthProvider, useAuth } from '../src/lib/auth';
 import { NotificationsProvider } from '../src/lib/notifications';
+import { useRealtimeHub } from '../src/lib/realtime';
 import { LoadingScreen } from '../src/components/UI';
 
 function RootNavigatorGuard() {
   const { profile, loading } = useAuth();
   const segments = useSegments();
   const router = useRouter();
+
+  useRealtimeHub(profile?.id);
 
   useEffect(() => {
     if (loading) return;

@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabase';
-import { CACHE_KEYS, dedupFetch, setCached } from '../lib/cache';
+import { CACHE_KEYS, dedupFetch, getCached, setCached } from '../lib/cache';
+import { notifyConversationReadLocal } from '../lib/realtime';
 import { PaginatedResult } from '../lib/usePaginatedList';
 import {
   Announcement,
@@ -157,7 +158,11 @@ export const sharedService = {
     if (error) throw new Error(error.message);
   },
 
-  async getChatContacts(): Promise<ChatContact[]> {
+  async getChatContacts(force = false): Promise<ChatContact[]> {
+    if (!force) {
+      const cached = getCached<ChatContact[]>(CACHE_KEYS.chatContacts);
+      if (cached) return cached;
+    }
     return dedupFetch(CACHE_KEYS.chatContacts, async () => {
       const { data, error } = await supabase.rpc('get_chat_contacts');
       if (error) throw new Error(error.message);
@@ -215,6 +220,7 @@ export const sharedService = {
   },
 
   async markConversationRead(otherUserId: string) {
+    notifyConversationReadLocal(otherUserId);
     await supabase.rpc('mark_conversation_read', { p_other_user_id: otherUserId });
   },
 };

@@ -1,7 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { Alert, Linking, Platform } from 'react-native';
 import { supabase } from './supabase';
@@ -148,17 +148,94 @@ export async function uploadPrivateFile(
 }
 
 const SIGNED_URL_TTL_MS = 45 * 60 * 1000;
+const MAX_SIGNED_URL_ENTRIES = 80;
+const MAX_CACHED_DOWNLOAD_FILES = 12;
+const DOWNLOAD_CACHE_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+function setSignedUrlEntry(cacheKey: string, url: string, expiresAt: number) {
+  if (signedUrlCache.has(cacheKey)) {
+    signedUrlCache.delete(cacheKey);
+  } else if (signedUrlCache.size >= MAX_SIGNED_URL_ENTRIES) {
+    const now = Date.now();
+    for (const [k, v] of signedUrlCache.entries()) {
+      if (v.expiresAt <= now) signedUrlCache.delete(k);
+    }
+    while (signedUrlCache.size >= MAX_SIGNED_URL_ENTRIES) {
+      const oldest = signedUrlCache.keys().next().value;
+      if (oldest === undefined) break;
+      signedUrlCache.delete(oldest);
+    }
+  }
+  signedUrlCache.set(cacheKey, { url, expiresAt });
+}
 
 export function getCachedSignedFileUrl(bucket: StorageBucket, path?: string | null): string | null {
   if (!path) return null;
-  const cached = signedUrlCache.get(`${bucket}:${path}`);
-  if (!cached || cached.expiresAt <= Date.now()) return null;
+  const cacheKey = `${bucket}:${path}`;
+  const cached = signedUrlCache.get(cacheKey);
+  if (!cached || cached.expiresAt <= Date.now()) {
+    signedUrlCache.delete(cacheKey);
+    return null;
+  }
+  signedUrlCache.delete(cacheKey);
+  signedUrlCache.set(cacheKey, cached);
   return cached.url;
 }
 
 export function clearSignedUrlCache(): void {
   signedUrlCache.clear();
+}
+
+function getDownloadsDirectory(): Directory {
+  return new Directory(Paths.cache, 'zaytoun-downloads');
+}
+
+/** Keeps local attachment downloads bounded so disk usage does not grow indefinitely. */
+export function pruneDownloadedFilesCache(
+  maxFiles = MAX_CACHED_DOWNLOAD_FILES,
+  maxAgeMs = DOWNLOAD_CACHE_MAX_AGE_MS
+): void {
+  if (Platform.OS === 'web') return;
+  try {
+    const dir = getDownloadsDirectory();
+    if (!dir.exists) return;
+    const now = Date.now();
+    const files: { file: File; modifiedAt: number }[] = [];
+
+    for (const entry of dir.list()) {
+      if (entry instanceof File) {
+        const info = entry.info();
+        const mod = info.modificationTime ?? 0;
+        if (mod > 0 && now - mod > maxAgeMs) {
+          entry.delete();
+        } else {
+          files.push({ file: entry, modifiedAt: mod });
+        }
+      }
+    }
+
+    if (files.length > maxFiles) {
+      files.sort((a, b) => a.modifiedAt - b.modifiedAt);
+      for (const item of files.slice(0, files.length - maxFiles)) {
+        item.file.delete();
+      }
+    }
+  } catch {
+    // Ignore filesystem cleanup errors safely
+  }
+}
+
+export function clearDownloadedFilesCache(): void {
+  if (Platform.OS === 'web') return;
+  try {
+    const dir = getDownloadsDirectory();
+    if (dir.exists) {
+      dir.delete();
+    }
+  } catch {
+    // Ignore filesystem cleanup errors safely
+  }
 }
 
 export async function getSignedFileUrl(bucket: StorageBucket, path: string): Promise<string> {
@@ -169,10 +246,7 @@ export async function getSignedFileUrl(bucket: StorageBucket, path: string): Pro
   if (error || !data?.signedUrl) {
     throw new Error("Impossible d'accéder à ce document.");
   }
-  signedUrlCache.set(`${bucket}:${path}`, {
-    url: data.signedUrl,
-    expiresAt: Date.now() + SIGNED_URL_TTL_MS,
-  });
+  setSignedUrlEntry(`${bucket}:${path}`, data.signedUrl, Date.now() + SIGNED_URL_TTL_MS);
   return data.signedUrl;
 }
 
@@ -200,7 +274,7 @@ export async function getSignedFileUrls(
       for (const item of data) {
         if (item.path && item.signedUrl) {
           result[item.path] = item.signedUrl;
-          signedUrlCache.set(`${bucket}:${item.path}`, { url: item.signedUrl, expiresAt });
+          setSignedUrlEntry(`${bucket}:${item.path}`, item.signedUrl, expiresAt);
         }
       }
     }
@@ -221,8 +295,14 @@ export async function openOrDownloadPrivateFile(
       return;
     }
 
+    const dir = getDownloadsDirectory();
+    if (!dir.exists) {
+      dir.create({ intermediates: true, idempotent: true });
+    }
+    pruneDownloadedFilesCache(MAX_CACHED_DOWNLOAD_FILES - 1);
+
     const destination = new File(
-      Paths.cache,
+      dir,
       sanitizeFileName(fileName ?? path.split('/').pop() ?? 'fichier')
     );
     const downloaded = await File.downloadFileAsync(signedUrl, destination, { idempotent: true });

@@ -3,8 +3,10 @@ import path from 'node:path';
 import {
   clearAppCache,
   dedupFetch,
+  getCacheSize,
   getCached,
   invalidateCachePrefix,
+  patchCached,
   setCached,
 } from '../src/lib/cache';
 import {
@@ -168,5 +170,23 @@ describe('Cache et déduplication des requêtes', () => {
     expect(getCached('admin:classes')).toBeUndefined();
     expect(getCached('admin:subjects')).toBeUndefined();
     expect(getCached('shared:school_info')).toEqual({ id: 1 });
+  });
+
+  test('patchCached met à jour en place sans refetch et le cache reste borné (LRU)', () => {
+    setCached('shared:chat_contacts', [
+      { id: 'u1', full_name: 'Prof', role: 'teacher', subtitle: 'Math', unread_count: 2 },
+    ]);
+
+    patchCached<{ id: string; unread_count: number }[]>('shared:chat_contacts', (list) =>
+      list.map((c) => (c.id === 'u1' ? { ...c, unread_count: 0 } : c))
+    );
+    expect(getCached<{ id: string; unread_count: number }[]>('shared:chat_contacts')?.[0].unread_count).toBe(0);
+
+    for (let i = 0; i < 80; i += 1) {
+      setCached(`item:${i}`, i);
+    }
+    expect(getCacheSize()).toBeLessThanOrEqual(60);
+    expect(getCached('item:0')).toBeUndefined();
+    expect(getCached('item:79')).toBe(79);
   });
 });

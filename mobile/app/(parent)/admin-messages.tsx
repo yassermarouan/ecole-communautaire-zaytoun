@@ -1,8 +1,9 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { sharedService } from '../../src/services/sharedService';
+import { realtimeHub } from '../../src/lib/realtime';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
 import { CACHE_KEYS, getCached } from '../../src/lib/cache';
 import { Colors, Spacing, Typography } from '../../src/lib/theme';
@@ -17,10 +18,10 @@ export default function ParentAdminMessagesScreen() {
   );
   const [loading, setLoading] = useState(!cached);
 
-  const loadData = useCallback(async () => {
-    if (!getCached(CACHE_KEYS.chatContacts)) setLoading(true);
+  const loadData = useCallback(async (force = false) => {
+    if (force || !getCached(CACHE_KEYS.chatContacts)) setLoading(true);
     try {
-      const contacts = await sharedService.getChatContacts();
+      const contacts = await sharedService.getChatContacts(force);
       setAdminContacts(contacts.filter((c) => c.role === 'admin'));
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
@@ -31,6 +32,12 @@ export default function ParentAdminMessagesScreen() {
 
   useAsyncLoad(loadData);
 
+  useEffect(() => {
+    return realtimeHub.onContactsUpdated((contacts) => {
+      setAdminContacts(contacts.filter((c) => c.role === 'admin'));
+    });
+  }, []);
+
   return (
     <FlatList
       style={styles.container}
@@ -38,7 +45,7 @@ export default function ParentAdminMessagesScreen() {
       data={adminContacts}
       keyExtractor={(item) => item.id}
       refreshing={loading}
-      onRefresh={() => void loadData()}
+      onRefresh={() => void loadData(true)}
       ListHeaderComponent={
         <View style={{ gap: 4 }}>
           <Text style={Typography.title}>Boîte de messagerie — Administration</Text>

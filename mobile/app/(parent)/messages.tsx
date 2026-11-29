@@ -1,8 +1,9 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { sharedService } from '../../src/services/sharedService';
+import { realtimeHub } from '../../src/lib/realtime';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
 import { CACHE_KEYS, getCached } from '../../src/lib/cache';
 import { ROLE_LABELS } from '../../src/lib/format';
@@ -18,10 +19,10 @@ export default function ParentMessagesScreen() {
   );
   const [loading, setLoading] = useState(!cached);
 
-  const loadData = useCallback(async () => {
-    if (!getCached(CACHE_KEYS.chatContacts)) setLoading(true);
+  const loadData = useCallback(async (force = false) => {
+    if (force || !getCached(CACHE_KEYS.chatContacts)) setLoading(true);
     try {
-      const list = await sharedService.getChatContacts();
+      const list = await sharedService.getChatContacts(force);
       setContacts(list.filter((c) => c.role === 'teacher'));
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
@@ -32,6 +33,12 @@ export default function ParentMessagesScreen() {
 
   useAsyncLoad(loadData);
 
+  useEffect(() => {
+    return realtimeHub.onContactsUpdated((list) => {
+      setContacts(list.filter((c) => c.role === 'teacher'));
+    });
+  }, []);
+
   return (
     <FlatList
       style={styles.container}
@@ -39,7 +46,7 @@ export default function ParentMessagesScreen() {
       data={contacts}
       keyExtractor={(item) => item.id}
       refreshing={loading}
-      onRefresh={() => void loadData()}
+      onRefresh={() => void loadData(true)}
       ListHeaderComponent={
         <View style={{ gap: 4 }}>
           <Text style={Typography.title}>Messagerie — Enseignants</Text>

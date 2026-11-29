@@ -1,9 +1,11 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, FlatList, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { sharedService } from '../../src/services/sharedService';
+import { realtimeHub } from '../../src/lib/realtime';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
+import { CACHE_KEYS, getCached } from '../../src/lib/cache';
 import { ROLE_LABELS } from '../../src/lib/format';
 import { Colors, Spacing, Typography } from '../../src/lib/theme';
 import { Card, EmptyState, StatusBadge } from '../../src/components/UI';
@@ -11,13 +13,14 @@ import { ChatContact } from '../../src/types/database';
 
 export default function AdminMessagesScreen() {
   const router = useRouter();
-  const [contacts, setContacts] = useState<ChatContact[]>([]);
-  const [loading, setLoading] = useState(false);
+  const cached = getCached<ChatContact[]>(CACHE_KEYS.chatContacts);
+  const [contacts, setContacts] = useState<ChatContact[]>(cached ?? []);
+  const [loading, setLoading] = useState(!cached);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (force = false) => {
+    if (force || !getCached(CACHE_KEYS.chatContacts)) setLoading(true);
     try {
-      setContacts(await sharedService.getChatContacts());
+      setContacts(await sharedService.getChatContacts(force));
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Chargement impossible.');
     } finally {
@@ -27,6 +30,10 @@ export default function AdminMessagesScreen() {
 
   useAsyncLoad(loadData);
 
+  useEffect(() => {
+    return realtimeHub.onContactsUpdated(setContacts);
+  }, []);
+
   return (
     <FlatList
       style={styles.container}
@@ -34,7 +41,7 @@ export default function AdminMessagesScreen() {
       data={contacts}
       keyExtractor={(item) => item.id}
       refreshing={loading}
-      onRefresh={() => void loadData()}
+      onRefresh={() => void loadData(true)}
       ListHeaderComponent={
         <View style={{ gap: 4 }}>
           <Text style={Typography.title}>Messagerie Direction</Text>

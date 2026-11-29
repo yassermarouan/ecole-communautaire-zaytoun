@@ -11,8 +11,8 @@ import {
 } from 'react-native';
 import { useAuth } from '../../src/lib/auth';
 import { useParent } from '../../src/lib/parentContext';
+import { realtimeHub } from '../../src/lib/realtime';
 import { usePaginatedList } from '../../src/lib/usePaginatedList';
-import { supabase } from '../../src/lib/supabase';
 import { parentService } from '../../src/services/parentService';
 import {
   PickedFile,
@@ -79,26 +79,20 @@ export default function ParentHomeworkScreen() {
   });
 
   useEffect(() => {
-    if (!studentId) return;
-    const channel = supabase
-      .channel(`hw-sub:${studentId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'homework_submissions',
-          filter: `student_id=eq.${studentId}`,
-        },
-        () => {
-          void refresh();
-        }
-      )
-      .subscribe();
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [studentId, refresh]);
+    if (!studentId) return undefined;
+    return realtimeHub.onHomeworkSubmission((eventType, sub) => {
+      if (sub.student_id !== studentId) return;
+      if (eventType === 'DELETE') {
+        setSubmissions((prev) => {
+          const next = { ...prev };
+          delete next[sub.homework_id];
+          return next;
+        });
+        return;
+      }
+      setSubmissions((prev) => ({ ...prev, [sub.homework_id]: sub }));
+    });
+  }, [studentId]);
 
   const openDetail = async (hw: Homework) => {
     const existing = submissions[hw.id];

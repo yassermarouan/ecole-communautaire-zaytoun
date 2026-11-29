@@ -1,6 +1,7 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
+  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -8,6 +9,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { sharedService } from '../services/sharedService';
+import { realtimeHub } from '../lib/realtime';
 import { usePaginatedList } from '../lib/usePaginatedList';
 import { openOrDownloadPrivateFile } from '../lib/storage';
 import { TARGET_TYPE_LABELS, formatDateFr } from '../lib/format';
@@ -23,6 +25,7 @@ export function NouveautesView() {
 
   const {
     items: posts,
+    setItems: setPosts,
     loading,
     refreshing,
     loadingMore,
@@ -31,11 +34,30 @@ export function NouveautesView() {
     loadMore,
   } = usePaginatedList<Announcement>({
     pageSize: PAGE_SIZE,
+    maxItems: 60,
     fetcher: useCallback(
       ({ offset, limit }) => sharedService.getPublishedNewsPage({ offset, limit }),
       []
     ),
   });
+
+  useEffect(() => {
+    return realtimeHub.onAnnouncement((eventType, ann) => {
+      if (eventType === 'DELETE' || ann.status !== 'publie') {
+        setPosts((prev) => prev.filter((p) => p.id !== ann.id));
+        return;
+      }
+      setPosts((prev) => {
+        const idx = prev.findIndex((p) => p.id === ann.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...prev[idx], ...ann };
+          return next;
+        }
+        return [ann, ...prev].slice(0, 60);
+      });
+    });
+  }, [setPosts]);
 
   const viewabilityConfig = useMemo(() => ({ itemVisiblePercentThreshold: 10 }), []);
   const onViewableItemsChanged = useCallback(
@@ -70,9 +92,10 @@ export function NouveautesView() {
       onRefresh={refresh}
       onEndReached={loadMore}
       onEndReachedThreshold={0.4}
-      initialNumToRender={5}
-      maxToRenderPerBatch={5}
-      windowSize={5}
+      initialNumToRender={4}
+      maxToRenderPerBatch={4}
+      windowSize={3}
+      removeClippedSubviews={Platform.OS === 'android'}
       viewabilityConfig={viewabilityConfig}
       onViewableItemsChanged={onViewableItemsChanged}
       ListHeaderComponent={

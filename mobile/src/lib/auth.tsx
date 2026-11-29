@@ -2,7 +2,8 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { Session } from '@supabase/supabase-js';
 import { getSupabaseConfig, isSupabaseConfigured, supabase } from './supabase';
 import { clearAppCache } from './cache';
-import { clearSignedUrlCache } from './storage';
+import { stopRealtimeHub } from './realtime';
+import { clearDownloadedFilesCache, clearSignedUrlCache } from './storage';
 import { Profile } from '../types/database';
 
 interface AuthContextValue {
@@ -149,11 +150,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = async () => {
     try {
+      stopRealtimeHub();
       await supabase.auth.signOut();
     } finally {
       loadedUserIdRef.current = null;
       clearAppCache();
       clearSignedUrlCache();
+      clearDownloadedFilesCache();
       setSession(null);
       setProfile(null);
     }

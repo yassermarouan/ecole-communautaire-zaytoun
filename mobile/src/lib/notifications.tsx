@@ -11,6 +11,7 @@ import {
 import Constants from 'expo-constants';
 import { supabase } from './supabase';
 import { useAuth } from './auth';
+import { realtimeHub } from './realtime';
 import { useAsyncLoad } from './useAsyncLoad';
 import { AppNotification } from '../types/database';
 
@@ -26,6 +27,7 @@ setNotificationHandler({
 
 const NOTIFICATION_COLUMNS = 'id, user_id, title, message, type, related_id, is_read, created_at';
 const NOTIF_PAGE_SIZE = 25;
+const MAX_NOTIFICATIONS_IN_MEMORY = 75;
 
 interface NotificationsContextValue {
   notifications: AppNotification[];
@@ -122,7 +124,8 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
       setHasMore(more);
       setNotifications((prev) => {
         const seen = new Set(prev.map((n) => n.id));
-        return [...prev, ...sliced.filter((n) => !seen.has(n.id))];
+        const merged = [...prev, ...sliced.filter((n) => !seen.has(n.id))];
+        return merged.slice(0, MAX_NOTIFICATIONS_IN_MEMORY);
       });
     } finally {
       setLoadingMore(false);
@@ -136,26 +139,21 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
 
     void registerPushToken(profileId);
 
-    const channel = supabase
-      .channel(`notifications:${profileId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'notifications',
-          filter: `user_id=eq.${profileId}`,
-        },
-        (payload) => {
-          const item = payload.new as AppNotification;
-          setNotifications((prev) => [item, ...prev]);
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    return realtimeHub.onNotification((eventType, item) => {
+      if (item.user_id !== profileId) return;
+      if (eventType === 'DELETE') {
+        setNotifications((prev) => prev.filter((n) => n.id !== item.id));
+        return;
+      }
+      if (eventType === 'UPDATE') {
+        setNotifications((prev) => prev.map((n) => (n.id === item.id ? item : n)));
+        return;
+      }
+      setNotifications((prev) => {
+        if (prev.some((n) => n.id === item.id)) return prev;
+        return [item, ...prev].slice(0, MAX_NOTIFICATIONS_IN_MEMORY);
+      });
+    });
   }, [profileId]);
 
   const visibleNotifications = profileId ? notifications : [];

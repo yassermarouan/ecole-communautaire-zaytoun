@@ -14,6 +14,7 @@ export interface PaginatedFetchParams<T> {
 interface UsePaginatedListOptions<T> {
   fetcher: (params: PaginatedFetchParams<T>) => Promise<PaginatedResult<T>>;
   pageSize?: number;
+  maxItems?: number;
   enabled?: boolean;
   deps?: DependencyList;
 }
@@ -25,6 +26,7 @@ interface UsePaginatedListOptions<T> {
 export function usePaginatedList<T>({
   fetcher,
   pageSize = 20,
+  maxItems = 120,
   enabled = true,
   deps = [],
 }: UsePaginatedListOptions<T>) {
@@ -93,8 +95,12 @@ export function usePaginatedList<T>({
         lastItem: current[current.length - 1],
       });
       if (reqId !== requestIdRef.current) return;
-      setItems((prev) => [...prev, ...result.items]);
-      setHasMore(result.hasMore);
+      const reachedCap = maxItems > 0 && current.length + result.items.length >= maxItems;
+      setItems((prev) => {
+        const merged = [...prev, ...result.items];
+        return maxItems > 0 && merged.length > maxItems ? merged.slice(0, maxItems) : merged;
+      });
+      setHasMore(result.hasMore && !reachedCap);
     } catch (err) {
       if (reqId !== requestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Chargement impossible.');
@@ -104,7 +110,7 @@ export function usePaginatedList<T>({
         setLoadingMore(false);
       }
     }
-  }, [enabled, hasMore, loading, refreshing, pageSize]);
+  }, [enabled, hasMore, loading, refreshing, pageSize, maxItems]);
 
   const refresh = useCallback(() => loadInitial(true), [loadInitial]);
 
