@@ -21,13 +21,6 @@ export default function AdminLayout() {
         }}
       />
       <Drawer.Screen
-        name="nouveautes"
-        options={{
-          title: 'Nouveautés',
-          drawerIcon: renderDrawerIcon('newspaper-outline'),
-        }}
-      />
-      <Drawer.Screen
         name="users"
         options={{
           title: 'Élèves, Parents & Comptes',
