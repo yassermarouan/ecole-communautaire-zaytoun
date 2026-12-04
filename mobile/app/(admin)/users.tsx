@@ -14,7 +14,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { adminService } from '../../src/services/adminService';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
 import { usePaginatedList } from '../../src/lib/usePaginatedList';
-import { ATTENDANCE_STATUS_LABELS, formatDateFr } from '../../src/lib/format';
+import { ATTENDANCE_STATUS_LABELS, formatDateFr, formatStudentClassName } from '../../src/lib/format';
 import { Colors, Radius, Spacing, Typography } from '../../src/lib/theme';
 import {
   AppModal,
@@ -579,8 +579,7 @@ export default function AdminUsersScreen() {
                       <Text style={Typography.caption}>
                         N° {st.student_number} {st.internal_code ? `• Int. ${st.internal_code}` : ''} •{' '}
                         {st.academic_levels?.name ?? st.original_level_name ?? ''} •{' '}
-                        {st.classes?.name ?? 'Sans classe'}
-                        {st.original_class_code ? ` (${st.original_class_code})` : ''}
+                        {formatStudentClassName(st.classes?.name, st.original_class_code)}
                       </Text>
                     </View>
                     <View style={{ alignItems: 'flex-end', gap: 4 }}>
@@ -754,8 +753,7 @@ export default function AdminUsersScreen() {
                         <View key={l.id} style={styles.linkRow}>
                           <Text style={[styles.accountText, { flex: 1 }]}>
                             • {l.students?.full_name} — {l.students?.academic_levels?.name ?? ''}{' '}
-                            {l.students?.classes?.name ?? 'Sans classe'}
-                            {l.students?.original_class_code ? ` (${l.students.original_class_code})` : ''}
+                            {formatStudentClassName(l.students?.classes?.name, l.students?.original_class_code)}
                           </Text>
                           <TouchableOpacity
                             onPress={() =>

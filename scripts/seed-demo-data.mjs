@@ -108,8 +108,8 @@ async function main() {
   const level3 = levels.find((l) => l.level_number === 3);
 
   const { data: classes } = await admin.from('classes').select('*');
-  const class1A = classes.find((c) => c.name === '1ère année primaire A');
-  const class3A = classes.find((c) => c.name === '3ème année primaire A');
+  const class1A = classes.find((c) => c.name === '1APG-1' || c.name === '1ère année primaire A');
+  const class3A = classes.find((c) => c.name === '3APG-1' || c.name === '3ème année primaire A');
 
   const { data: teachers } = await admin.from('teachers').select('*');
   const teacher1 = teachers.find((t) => t.profile_id === teacher1ProfileId);

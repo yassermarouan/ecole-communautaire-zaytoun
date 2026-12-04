@@ -115,3 +115,21 @@ export const REQUEST_STATUS_LABELS: Record<TeacherRequestStatus, string> = {
   vu: 'Vu',
   resolu: 'Résolu',
 };
+
+/**
+ * Formats a student's class label cleanly without duplicating identical APG codes.
+ */
+export function formatStudentClassName(
+  className?: string | null,
+  originalClassCode?: string | null
+): string {
+  const cleanClass = className?.trim();
+  const cleanCode = originalClassCode?.trim();
+  if (cleanClass) {
+    if (cleanCode && cleanCode !== cleanClass) {
+      return `${cleanClass} (${cleanCode})`;
+    }
+    return cleanClass;
+  }
+  return cleanCode || 'Sans classe';
+}

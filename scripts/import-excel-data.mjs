@@ -200,9 +200,11 @@ async function run() {
     for (const cls of classes ?? []) {
       if (cls.school_year !== '2026-2027') continue;
       const lvlNum = levelNumberById.get(cls.academic_level_id);
-      const secMatch = cls.name.trim().match(/\s([AB])$/);
-      if (lvlNum && secMatch) {
-        classIdByLevelAndSection.set(`${lvlNum}-${secMatch[1]}`, cls.id);
+      const apgMatch = cls.name.trim().match(/^[1-6]APG-([12])$/i);
+      const legacyMatch = cls.name.trim().match(/\s([AB])$/);
+      const section = apgMatch ? (apgMatch[1] === '1' ? 'A' : 'B') : legacyMatch?.[1];
+      if (lvlNum && section) {
+        classIdByLevelAndSection.set(`${lvlNum}-${section}`, cls.id);
       }
     }
 

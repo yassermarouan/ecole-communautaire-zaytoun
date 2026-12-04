@@ -68,8 +68,11 @@ async function run() {
   console.log('3. Test isolation Enseignant (prof.youssef n’accède pas aux classes non assignées)...');
   const { data: youssefClasses } = await profYoussef.client.from('classes').select('name');
   const classNames = (youssefClasses ?? []).map((c) => c.name);
-  assert.ok(classNames.includes('1ère année primaire A'));
-  assert.ok(!classNames.includes('6ème année primaire A'), 'prof.youssef ne doit pas voir 6ème A');
+  assert.ok(classNames.includes('1APG-1') || classNames.includes('1ère année primaire A'));
+  assert.ok(
+    !classNames.includes('6APG-1') && !classNames.includes('6ème année primaire A'),
+    'prof.youssef ne doit pas voir 6APG-1'
+  );
 
   console.log('4. Test blocage écriture non autorisée (Parent ne peut pas insérer de note)...');
   const { error: gradeInsertErr } = await parentKarim.client.from('grades').insert({

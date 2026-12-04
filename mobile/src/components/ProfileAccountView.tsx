@@ -20,7 +20,7 @@ import {
   uploadPrivateFile,
 } from '../lib/storage';
 import { sharedService } from '../services/sharedService';
-import { ROLE_LABELS } from '../lib/format';
+import { ROLE_LABELS, formatStudentClassName } from '../lib/format';
 import { Colors, Radius, Spacing, Typography } from '../lib/theme';
 import { Card, FormField, PrimaryButton, StatusBadge } from './UI';
 import { ChildSwitcher } from './ChildSwitcher';
@@ -158,8 +158,7 @@ export function ProfileAccountView({
                 <Text style={Typography.label}>{st.full_name}</Text>
                 <Text style={Typography.caption}>
                   {st.academic_levels?.name ?? st.original_level_name ?? 'Niveau non défini'} •{' '}
-                  {st.classes?.name ?? 'Sans classe'}
-                  {st.original_class_code ? ` (${st.original_class_code})` : ''}
+                  {formatStudentClassName(st.classes?.name, st.original_class_code)}
                 </Text>
               </View>
             ))}

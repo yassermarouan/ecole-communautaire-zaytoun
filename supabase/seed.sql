@@ -7,8 +7,8 @@
 INSERT INTO public.classes (name, academic_level_id, school_year, capacity)
 SELECT c_name, al.id, '2026-2027', 28
 FROM public.academic_levels al
-CROSS JOIN (VALUES ('A'), ('B')) AS sections(sec)
-CROSS JOIN LATERAL (SELECT al.name || ' ' || sections.sec AS c_name) sub
+CROSS JOIN (VALUES ('1'), ('2')) AS sections(sec)
+CROSS JOIN LATERAL (SELECT al.level_number || 'APG-' || sections.sec AS c_name) sub
 ON CONFLICT (name, school_year) DO NOTHING;
 
 -- Insert standard Moroccan primary subjects per level

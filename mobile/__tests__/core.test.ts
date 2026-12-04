@@ -21,6 +21,7 @@ import {
   SUBMISSION_STATUS_LABELS,
   TARGET_TYPE_LABELS,
   formatDateFr,
+  formatStudentClassName,
 } from '../src/lib/format';
 
 describe('Formatage et libellés français', () => {
@@ -204,6 +205,19 @@ describe('Intégration Excel & Sécurité du premier accès', () => {
     expect(m8).toContain('original_class_code TEXT');
     expect(m8).toContain('missing_parent_info BOOLEAN NOT NULL DEFAULT false');
     expect(m8).toContain('CREATE OR REPLACE FUNCTION public.complete_first_password_change()');
+
+    const m9 = fs.readFileSync(
+      path.join(repoRoot, 'supabase/migrations/20260101000009_rename_classes_apg.sql'),
+      'utf8'
+    );
+    expect(m9).toContain("'APG-'");
+  });
+
+  test('formatStudentClassName évite les doublons APG et gère les valeurs nulles', () => {
+    expect(formatStudentClassName('1APG-1', '1APG-1')).toBe('1APG-1');
+    expect(formatStudentClassName('1APG-1', null)).toBe('1APG-1');
+    expect(formatStudentClassName(null, '3APG-2')).toBe('3APG-2');
+    expect(formatStudentClassName(null, null)).toBe('Sans classe');
   });
 
   test('Aucun mot de passe par défaut en clair dans le code mobile', () => {

@@ -643,7 +643,7 @@ export default function AdminAcademicsScreen() {
           options={levels.map((l) => ({ value: l.id, label: l.name }))}
           onChange={setCLevelId}
         />
-        <FormField label="Nom de la classe" required value={cName} onChangeText={setCName} placeholder="Ex. 1ère année primaire A" />
+        <FormField label="Nom de la classe" required value={cName} onChangeText={setCName} placeholder="Ex. 1APG-1" />
         <FormField label="Année scolaire" value={cYear} onChangeText={setCYear} />
         <FormField label="Capacité maximale" value={cCapacity} onChangeText={setCCapacity} keyboardType="numeric" />
         <View style={styles.modalFooter}>
