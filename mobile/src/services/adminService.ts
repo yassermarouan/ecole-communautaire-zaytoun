@@ -29,11 +29,12 @@ import {
   UserRole,
 } from '../types/database';
 
-const PROFILE_COLUMNS = 'id, username, full_name, role, phone, avatar_path, is_active, created_at';
+const PROFILE_COLUMNS =
+  'id, username, full_name, full_name_fr, role, parent_type, phone, cin, address, occupation, external_parent_code, other_parent_info, needs_review, review_notes, must_change_password, avatar_path, is_active, created_at';
 const STUDENT_COLUMNS =
-  'id, student_number, massar_code, full_name, date_of_birth, gender, class_id, academic_level_id, is_archived, created_at, classes(id, name, school_year), academic_levels(id, name, level_number)';
+  'id, student_number, massar_code, internal_code, first_name_ar, last_name_ar, full_name, date_of_birth, gender, class_id, academic_level_id, original_level_name, original_class_code, original_class_number, guardianship_type, missing_parent_info, needs_manual_review, manual_review_notes, source_file, is_archived, created_at, classes(id, name, school_year), academic_levels(id, name, level_number)';
 const LINK_COLUMNS =
-  'id, parent_id, student_id, relationship, created_at, profiles:parent_id(id, username, full_name, phone, is_active), students(id, full_name, student_number, class_id)';
+  'id, parent_id, student_id, relationship, created_at, profiles:parent_id(id, username, full_name, full_name_fr, parent_type, phone, cin, is_active), students(id, full_name, student_number, class_id, original_class_code, classes(id, name), academic_levels(id, name))';
 const ASSIGNMENT_COLUMNS =
   'id, teacher_id, subject_id, class_id, teachers(id, profiles(full_name)), subjects(id, name), classes(id, name, academic_level_id)';
 const TIMETABLE_COLUMNS =
@@ -109,7 +110,12 @@ export const adminService = {
 
   async getProfilesPage(
     role: UserRole,
-    { offset = 0, limit = 25, search }: { offset?: number; limit?: number; search?: string } = {}
+    {
+      offset = 0,
+      limit = 25,
+      search,
+      needsReviewOnly = false,
+    }: { offset?: number; limit?: number; search?: string; needsReviewOnly?: boolean } = {}
   ): Promise<PaginatedResult<Profile>> {
     const q = sanitizeSearchTerm(search);
     let query = supabase
@@ -118,8 +124,13 @@ export const adminService = {
       .eq('role', role)
       .order('created_at', { ascending: false })
       .range(offset, offset + limit);
+    if (needsReviewOnly) {
+      query = query.eq('needs_review', true);
+    }
     if (q) {
-      query = query.or(`full_name.ilike.%${q}%,username.ilike.%${q}%`);
+      query = query.or(
+        `full_name.ilike.%${q}%,username.ilike.%${q}%,full_name_fr.ilike.%${q}%,cin.ilike.%${q}%`
+      );
     }
     const { data, error } = await query;
     if (error) throw new Error(error.message);
@@ -131,9 +142,14 @@ export const adminService = {
   async createUser(input: {
     username: string;
     full_name: string;
+    full_name_fr?: string;
     role: UserRole;
+    parent_type?: 'mother' | 'father' | null;
     password: string;
     phone?: string;
+    cin?: string;
+    address?: string;
+    occupation?: string;
     specialty?: string;
     recovery_email?: string;
   }) {
@@ -145,8 +161,13 @@ export const adminService = {
   async updateUser(input: {
     user_id: string;
     full_name: string;
+    full_name_fr?: string;
     username?: string;
+    parent_type?: 'mother' | 'father' | null;
     phone?: string;
+    cin?: string;
+    address?: string;
+    occupation?: string;
     specialty?: string;
   }) {
     const res = await callAdminUsersFunction({ action: 'update_user', ...input });
@@ -230,12 +251,14 @@ export const adminService = {
     includeArchived = true,
     classId,
     search,
+    needsReviewOnly = false,
   }: {
     offset?: number;
     limit?: number;
     includeArchived?: boolean;
     classId?: string;
     search?: string;
+    needsReviewOnly?: boolean;
   } = {}): Promise<PaginatedResult<Student>> {
     const q = sanitizeSearchTerm(search);
     let query = supabase
@@ -245,8 +268,11 @@ export const adminService = {
       .range(offset, offset + limit);
     if (!includeArchived) query = query.eq('is_archived', false);
     if (classId && classId !== 'all') query = query.eq('class_id', classId);
+    if (needsReviewOnly) query = query.or('missing_parent_info.eq.true,needs_manual_review.eq.true');
     if (q) {
-      query = query.or(`full_name.ilike.%${q}%,student_number.ilike.%${q}%,massar_code.ilike.%${q}%`);
+      query = query.or(
+        `full_name.ilike.%${q}%,student_number.ilike.%${q}%,massar_code.ilike.%${q}%,internal_code.ilike.%${q}%`
+      );
     }
     const { data, error } = await query;
     if (error) throw new Error(error.message);
@@ -288,8 +314,8 @@ export const adminService = {
     student_number: string;
     massar_code?: string | null;
     full_name: string;
-    date_of_birth: string;
-    gender: 'M' | 'F';
+    date_of_birth?: string | null;
+    gender?: 'M' | 'F' | null;
     academic_level_id: string;
     class_id: string | null;
     is_archived?: boolean;

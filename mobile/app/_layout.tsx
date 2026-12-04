@@ -28,6 +28,13 @@ function RootNavigatorGuard() {
       return;
     }
 
+    if (profile.must_change_password) {
+      if (firstSegment !== 'change-password') {
+        router.replace('/change-password');
+      }
+      return;
+    }
+
     const expectedGroup =
       profile.role === 'admin'
         ? '(admin)'

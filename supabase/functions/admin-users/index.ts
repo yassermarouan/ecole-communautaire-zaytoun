@@ -73,6 +73,18 @@ Deno.serve(async (req: Request) => {
       const phone = payload.phone ? String(payload.phone).trim() : null;
       const specialty = payload.specialty ? String(payload.specialty).trim() : null;
       const recoveryEmail = payload.recovery_email ? String(payload.recovery_email).trim() : null;
+      const parentType =
+        role === 'parent' && (payload.parent_type === 'mother' || payload.parent_type === 'father')
+          ? payload.parent_type
+          : null;
+      const cin = payload.cin ? String(payload.cin).trim() : null;
+      const address = payload.address ? String(payload.address).trim() : null;
+      const occupation = payload.occupation ? String(payload.occupation).trim() : null;
+      const fullNameFr = payload.full_name_fr ? String(payload.full_name_fr).trim() : null;
+      const mustChangePassword =
+        typeof payload.must_change_password === 'boolean'
+          ? payload.must_change_password
+          : role === 'parent';
 
       if (username.length < 3) {
         return jsonResponse({ error: "Le nom d'utilisateur doit contenir au moins 3 caractères alphanumériques." }, 400);
@@ -118,8 +130,14 @@ Deno.serve(async (req: Request) => {
         id: userId,
         username,
         full_name: fullName,
+        full_name_fr: fullNameFr,
         role,
+        parent_type: parentType,
         phone,
+        cin,
+        address,
+        occupation,
+        must_change_password: mustChangePassword,
         is_active: true,
       });
 
@@ -168,6 +186,17 @@ Deno.serve(async (req: Request) => {
 
       const updateFields: Record<string, unknown> = { full_name: fullName, phone };
       if (username) updateFields.username = username;
+      if (payload.parent_type === 'mother' || payload.parent_type === 'father' || payload.parent_type === null) {
+        updateFields.parent_type = payload.parent_type;
+      }
+      if ('cin' in payload) updateFields.cin = payload.cin ? String(payload.cin).trim() : null;
+      if ('address' in payload) updateFields.address = payload.address ? String(payload.address).trim() : null;
+      if ('occupation' in payload) {
+        updateFields.occupation = payload.occupation ? String(payload.occupation).trim() : null;
+      }
+      if ('full_name_fr' in payload) {
+        updateFields.full_name_fr = payload.full_name_fr ? String(payload.full_name_fr).trim() : null;
+      }
 
       const { error: updateErr } = await adminClient.from('profiles').update(updateFields).eq('id', userId);
       if (updateErr) {

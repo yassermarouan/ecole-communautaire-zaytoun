@@ -190,3 +190,33 @@ describe('Cache et déduplication des requêtes', () => {
     expect(getCached('item:79')).toBe(79);
   });
 });
+
+describe('Intégration Excel & Sécurité du premier accès', () => {
+  const repoRoot = path.resolve(__dirname, '../..');
+
+  test('La migration 008 définit les champs parent/élève et forced password change', () => {
+    const m8 = fs.readFileSync(
+      path.join(repoRoot, 'supabase/migrations/20260101000008_excel_parent_student_import.sql'),
+      'utf8'
+    );
+    expect(m8).toContain("parent_type TEXT CHECK (parent_type IN ('mother', 'father'))");
+    expect(m8).toContain('must_change_password BOOLEAN NOT NULL DEFAULT false');
+    expect(m8).toContain('original_class_code TEXT');
+    expect(m8).toContain('missing_parent_info BOOLEAN NOT NULL DEFAULT false');
+    expect(m8).toContain('CREATE OR REPLACE FUNCTION public.complete_first_password_change()');
+  });
+
+  test('Aucun mot de passe par défaut en clair dans le code mobile', () => {
+    const mobileSrc = path.join(repoRoot, 'mobile', 'src');
+    const mobileApp = path.join(repoRoot, 'mobile', 'app');
+    const walk = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((e: fs.Dirent) =>
+        e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]
+      );
+
+    for (const file of [...walk(mobileSrc), ...walk(mobileApp)]) {
+      const content = fs.readFileSync(file, 'utf8');
+      expect(content).not.toMatch(/zaytoun1234/i);
+    }
+  });
+});

@@ -28,7 +28,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loadProfile = async (userId: string): Promise<Profile | null> => {
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, username, full_name, role, phone, avatar_path, is_active, push_token, created_at')
+      .select(
+        'id, username, full_name, full_name_fr, role, parent_type, phone, cin, address, occupation, external_parent_code, other_parent_info, needs_review, review_notes, must_change_password, avatar_path, is_active, push_token, created_at'
+      )
       .eq('id', userId)
       .maybeSingle();
 
@@ -146,6 +148,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (error) {
       throw new Error('Impossible de modifier le mot de passe : ' + error.message);
     }
+    try {
+      await supabase.rpc('complete_first_password_change');
+    } catch {
+      // Safe fallback if RPC hasn't been deployed yet
+    }
+    setProfile((prev) => (prev ? { ...prev, must_change_password: false } : prev));
   };
 
   const signOut = async () => {

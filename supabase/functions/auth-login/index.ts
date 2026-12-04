@@ -40,7 +40,9 @@ Deno.serve(async (req: Request) => {
     // Look up user profile by case-insensitive username
     const { data: profile, error: profileError } = await adminClient
       .from('profiles')
-      .select('id, username, full_name, role, phone, avatar_path, is_active')
+      .select(
+        'id, username, full_name, full_name_fr, role, parent_type, phone, cin, address, occupation, avatar_path, is_active, must_change_password'
+      )
       .ilike('username', cleanUsername)
       .maybeSingle();
 

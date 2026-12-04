@@ -48,6 +48,8 @@ export default function AdminUsersScreen() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterClassId, setFilterClassId] = useState<string>('all');
+  const [filterStudentsReviewOnly, setFilterStudentsReviewOnly] = useState(false);
+  const [filterParentsReviewOnly, setFilterParentsReviewOnly] = useState(false);
 
   const [studentLinksMap, setStudentLinksMap] = useState<Record<string, ParentStudentLink[]>>({});
   const [parentLinksMap, setParentLinksMap] = useState<Record<string, ParentStudentLink[]>>({});
@@ -68,8 +70,8 @@ export default function AdminUsersScreen() {
   const [stNumber, setStNumber] = useState('');
   const [stMassar, setStMassar] = useState('');
   const [stName, setStName] = useState('');
-  const [stDob, setStDob] = useState('2018-01-01');
-  const [stGender, setStGender] = useState<'M' | 'F'>('M');
+  const [stDob, setStDob] = useState('');
+  const [stGender, setStGender] = useState<'M' | 'F' | ''>('M');
   const [stLevelId, setStLevelId] = useState('');
   const [stClassId, setStClassId] = useState('');
 
@@ -83,7 +85,12 @@ export default function AdminUsersScreen() {
   const [uRole, setURole] = useState<'parent' | 'teacher' | 'admin'>('parent');
   const [uUsername, setUUsername] = useState('');
   const [uFullName, setUFullName] = useState('');
+  const [uFullNameFr, setUFullNameFr] = useState('');
+  const [uParentType, setUParentType] = useState<'mother' | 'father' | ''>('mother');
   const [uPhone, setUPhone] = useState('');
+  const [uCin, setUCin] = useState('');
+  const [uAddress, setUAddress] = useState('');
+  const [uOccupation, setUOccupation] = useState('');
   const [uPassword, setUPassword] = useState('');
   const [uSpecialty, setUSpecialty] = useState('');
 
@@ -123,7 +130,7 @@ export default function AdminUsersScreen() {
   const studentsPager = usePaginatedList<Student>({
     pageSize: 25,
     enabled: tab === 'students',
-    deps: [filterClassId, debouncedSearch],
+    deps: [filterClassId, filterStudentsReviewOnly, debouncedSearch],
     fetcher: useCallback(
       async ({ offset, limit }) => {
         const res = await adminService.getStudentsPage({
@@ -132,6 +139,7 @@ export default function AdminUsersScreen() {
           includeArchived: true,
           classId: filterClassId,
           search: debouncedSearch,
+          needsReviewOnly: filterStudentsReviewOnly,
         });
         const links = await adminService.getLinksForStudentIds(res.items.map((s) => s.id));
         setStudentLinksMap((prev) => {
@@ -144,20 +152,21 @@ export default function AdminUsersScreen() {
         });
         return res;
       },
-      [filterClassId, debouncedSearch]
+      [filterClassId, filterStudentsReviewOnly, debouncedSearch]
     ),
   });
 
   const parentsPager = usePaginatedList<Profile>({
     pageSize: 25,
     enabled: tab === 'parents',
-    deps: [debouncedSearch],
+    deps: [filterParentsReviewOnly, debouncedSearch],
     fetcher: useCallback(
       async ({ offset, limit }) => {
         const res = await adminService.getProfilesPage('parent', {
           offset,
           limit,
           search: debouncedSearch,
+          needsReviewOnly: filterParentsReviewOnly,
         });
         const links = await adminService.getLinksForParentIds(res.items.map((p) => p.id));
         setParentLinksMap((prev) => {
@@ -170,7 +179,7 @@ export default function AdminUsersScreen() {
         });
         return res;
       },
-      [debouncedSearch]
+      [filterParentsReviewOnly, debouncedSearch]
     ),
   });
 
@@ -264,8 +273,8 @@ export default function AdminUsersScreen() {
         setStNumber(student.student_number);
         setStMassar(student.massar_code ?? '');
         setStName(student.full_name);
-        setStDob(student.date_of_birth);
-        setStGender(student.gender);
+        setStDob(student.date_of_birth ?? '');
+        setStGender(student.gender ?? '');
         setStLevelId(student.academic_level_id);
         setStClassId(student.class_id ?? '');
       } else {
@@ -296,8 +305,8 @@ export default function AdminUsersScreen() {
         student_number: stNumber.trim(),
         massar_code: stMassar.trim() || null,
         full_name: stName.trim(),
-        date_of_birth: stDob.trim(),
-        gender: stGender,
+        date_of_birth: stDob.trim() || null,
+        gender: stGender === 'M' || stGender === 'F' ? stGender : null,
         academic_level_id: stLevelId,
         class_id: stClassId || null,
       });
@@ -328,14 +337,24 @@ export default function AdminUsersScreen() {
       setEditingUser(profile);
       setUUsername(profile.username);
       setUFullName(profile.full_name);
+      setUFullNameFr(profile.full_name_fr ?? '');
+      setUParentType(profile.parent_type ?? '');
       setUPhone(profile.phone ?? '');
+      setUCin(profile.cin ?? '');
+      setUAddress(profile.address ?? '');
+      setUOccupation(profile.occupation ?? '');
       setUPassword('');
       setUSpecialty(specialty ?? '');
     } else {
       setEditingUser(null);
       setUUsername('');
       setUFullName('');
+      setUFullNameFr('');
+      setUParentType(role === 'parent' ? 'mother' : '');
       setUPhone('');
+      setUCin('');
+      setUAddress('');
+      setUOccupation('');
       setUPassword('');
       setUSpecialty('');
     }
@@ -353,6 +372,19 @@ export default function AdminUsersScreen() {
     }
     try {
       setSaving(true);
+      const parentFields =
+        uRole === 'parent'
+          ? {
+              parent_type: (uParentType === 'mother' || uParentType === 'father' ? uParentType : null) as
+                | 'mother'
+                | 'father'
+                | null,
+              full_name_fr: uFullNameFr.trim() || undefined,
+              cin: uCin.trim() || undefined,
+              address: uAddress.trim() || undefined,
+              occupation: uOccupation.trim() || undefined,
+            }
+          : {};
       if (editingUser) {
         await adminService.updateUser({
           user_id: editingUser.id,
@@ -360,6 +392,7 @@ export default function AdminUsersScreen() {
           username: uUsername.trim(),
           phone: uPhone.trim() || undefined,
           specialty: uRole === 'teacher' ? uSpecialty.trim() : undefined,
+          ...parentFields,
         });
       } else {
         await adminService.createUser({
@@ -369,6 +402,7 @@ export default function AdminUsersScreen() {
           password: uPassword,
           phone: uPhone.trim() || undefined,
           specialty: uRole === 'teacher' ? uSpecialty.trim() : undefined,
+          ...parentFields,
         });
       }
       setUserModalOpen(false);
@@ -498,6 +532,14 @@ export default function AdminUsersScreen() {
 
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
                   <TouchableOpacity
+                    style={[styles.filterPill, filterStudentsReviewOnly && styles.filterPillActive]}
+                    onPress={() => setFilterStudentsReviewOnly((v) => !v)}
+                  >
+                    <Text style={[styles.filterText, filterStudentsReviewOnly && styles.filterTextActive]}>
+                      À vérifier / Sans parent
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
                     style={[styles.filterPill, filterClassId === 'all' && styles.filterPillActive]}
                     onPress={() => setFilterClassId('all')}
                   >
@@ -535,15 +577,29 @@ export default function AdminUsersScreen() {
                     <View style={{ flex: 1 }}>
                       <Text style={styles.itemTitle}>{st.full_name}</Text>
                       <Text style={Typography.caption}>
-                        N° {st.student_number} {st.massar_code ? `• Massar : ${st.massar_code}` : ''} •{' '}
-                        {st.academic_levels?.name ?? ''} • {st.classes?.name ?? 'Sans classe'}
+                        N° {st.student_number} {st.internal_code ? `• Int. ${st.internal_code}` : ''} •{' '}
+                        {st.academic_levels?.name ?? st.original_level_name ?? ''} •{' '}
+                        {st.classes?.name ?? 'Sans classe'}
+                        {st.original_class_code ? ` (${st.original_class_code})` : ''}
                       </Text>
                     </View>
-                    <StatusBadge
-                      label={st.is_archived ? 'Archivé' : 'Actif'}
-                      tone={st.is_archived ? 'neutral' : 'success'}
-                    />
+                    <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                      <StatusBadge
+                        label={st.is_archived ? 'Archivé' : 'Actif'}
+                        tone={st.is_archived ? 'neutral' : 'success'}
+                      />
+                      {st.missing_parent_info ? (
+                        <StatusBadge label="Parents manquants" tone="danger" />
+                      ) : st.needs_manual_review ? (
+                        <StatusBadge label="À vérifier" tone="warning" />
+                      ) : null}
+                    </View>
                   </View>
+                  {st.manual_review_notes ? (
+                    <Text style={[Typography.caption, { color: Colors.warning }]}>
+                      {st.manual_review_notes}
+                    </Text>
+                  ) : null}
 
                   {stLinks.length > 0 ? (
                     <View style={styles.accountBox}>
@@ -623,6 +679,26 @@ export default function AdminUsersScreen() {
             onRefresh={parentsPager.refresh}
             onEndReached={parentsPager.loadMore}
             onEndReachedThreshold={0.4}
+            ListHeaderComponent={
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
+                <TouchableOpacity
+                  style={[styles.filterPill, !filterParentsReviewOnly && styles.filterPillActive]}
+                  onPress={() => setFilterParentsReviewOnly(false)}
+                >
+                  <Text style={[styles.filterText, !filterParentsReviewOnly && styles.filterTextActive]}>
+                    Tous les parents
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.filterPill, filterParentsReviewOnly && styles.filterPillActive]}
+                  onPress={() => setFilterParentsReviewOnly(true)}
+                >
+                  <Text style={[styles.filterText, filterParentsReviewOnly && styles.filterTextActive]}>
+                    À vérifier
+                  </Text>
+                </TouchableOpacity>
+              </ScrollView>
+            }
             ListEmptyComponent={<EmptyState title="Aucun compte parent" />}
             ListFooterComponent={
               <PaginatedFooter
@@ -633,27 +709,83 @@ export default function AdminUsersScreen() {
             }
             renderItem={({ item: p }) => {
               const pLinks = parentLinksMap[p.id] ?? [];
+              const typeLabel =
+                p.parent_type === 'mother'
+                  ? 'Mère'
+                  : p.parent_type === 'father'
+                    ? 'Père'
+                    : null;
               return (
                 <Card style={styles.itemCard}>
                   <View style={styles.rowBetween}>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.itemTitle}>{p.full_name}</Text>
-                      <Text style={Typography.caption}>
-                        Identifiant : {p.username} {p.phone ? `• ${p.phone}` : ''}
+                      <Text style={styles.itemTitle}>
+                        {p.full_name}
+                        {p.full_name_fr ? ` (${p.full_name_fr})` : ''}
                       </Text>
+                      <Text style={Typography.caption}>
+                        @{p.username}
+                        {p.cin ? ` • CIN : ${p.cin}` : ''}
+                        {p.phone ? ` • ${p.phone}` : ''}
+                      </Text>
+                      {p.address || p.occupation ? (
+                        <Text style={Typography.caption}>
+                          {[p.occupation, p.address].filter(Boolean).join(' • ')}
+                        </Text>
+                      ) : null}
                     </View>
-                    <StatusBadge
-                      label={p.is_active ? 'Actif' : 'Désactivé'}
-                      tone={p.is_active ? 'success' : 'danger'}
-                    />
+                    <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                      {typeLabel ? (
+                        <StatusBadge
+                          label={typeLabel}
+                          tone={p.parent_type === 'mother' ? 'info' : 'warning'}
+                        />
+                      ) : null}
+                      <StatusBadge
+                        label={p.is_active ? 'Actif' : 'Désactivé'}
+                        tone={p.is_active ? 'success' : 'danger'}
+                      />
+                    </View>
                   </View>
 
-                  <Text style={Typography.caption}>
-                    Enfants liés :{' '}
-                    {pLinks.length > 0
-                      ? pLinks.map((l) => l.students?.full_name).join(', ')
-                      : 'Aucun enfant lié'}
-                  </Text>
+                  {pLinks.length > 0 ? (
+                    <View style={styles.accountBox}>
+                      {pLinks.map((l) => (
+                        <View key={l.id} style={styles.linkRow}>
+                          <Text style={[styles.accountText, { flex: 1 }]}>
+                            • {l.students?.full_name} — {l.students?.academic_levels?.name ?? ''}{' '}
+                            {l.students?.classes?.name ?? 'Sans classe'}
+                            {l.students?.original_class_code ? ` (${l.students.original_class_code})` : ''}
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() =>
+                              Alert.alert('Confirmer', 'Retirer ce lien parent-élève ?', [
+                                { text: 'Annuler', style: 'cancel' },
+                                {
+                                  text: 'Retirer',
+                                  style: 'destructive',
+                                  onPress: async () => {
+                                    await adminService.unlinkParentStudent(l.id);
+                                    await parentsPager.refresh();
+                                  },
+                                },
+                              ])
+                            }
+                          >
+                            <Ionicons name="close-circle" size={18} color={Colors.danger} />
+                          </TouchableOpacity>
+                        </View>
+                      ))}
+                    </View>
+                  ) : (
+                    <Text style={Typography.caption}>Enfants liés : Aucun enfant lié</Text>
+                  )}
+
+                  {p.needs_review && p.review_notes ? (
+                    <Text style={[Typography.caption, { color: Colors.warning }]}>
+                      À vérifier : {p.review_notes}
+                    </Text>
+                  ) : null}
 
                   <View style={styles.actionsRow}>
                     <TouchableOpacity style={styles.actionChip} onPress={() => openUserForm('parent', p)}>
@@ -879,20 +1011,19 @@ export default function AdminUsersScreen() {
         <FormField label="Nom complet" required value={stName} onChangeText={setStName} />
         <FormField
           label="Date de naissance (AAAA-MM-JJ)"
-          required
           value={stDob}
           onChangeText={setStDob}
-          placeholder="2019-05-14"
+          placeholder="2019-05-14 (optionnel)"
         />
         <SelectField
           label="Sexe"
-          required
           value={stGender}
           options={[
+            { value: '', label: 'Non renseigné' },
             { value: 'M', label: 'Garçon (M)' },
             { value: 'F', label: 'Fille (F)' },
           ]}
-          onChange={(v) => setStGender(v as 'M' | 'F')}
+          onChange={(v) => setStGender(v as 'M' | 'F' | '')}
         />
         <SelectField
           label="Niveau scolaire"
@@ -977,6 +1108,24 @@ export default function AdminUsersScreen() {
           }
         />
         <FormField label="Nom complet" required value={uFullName} onChangeText={setUFullName} />
+        {uRole === 'parent' ? (
+          <>
+            <SelectField
+              label="Type de compte parent"
+              value={uParentType}
+              options={[
+                { value: 'mother', label: 'Mère' },
+                { value: 'father', label: 'Père' },
+                { value: '', label: 'Non précisé' },
+              ]}
+              onChange={(v) => setUParentType(v as 'mother' | 'father' | '')}
+            />
+            <FormField label="Nom en français / latin" value={uFullNameFr} onChangeText={setUFullNameFr} />
+            <FormField label="CIN (ر.ب.و)" value={uCin} onChangeText={setUCin} autoCapitalize="characters" />
+            <FormField label="Profession" value={uOccupation} onChangeText={setUOccupation} />
+            <FormField label="Adresse" value={uAddress} onChangeText={setUAddress} multiline />
+          </>
+        ) : null}
         <FormField label="Téléphone" value={uPhone} onChangeText={setUPhone} keyboardType="phone-pad" />
         {uRole === 'teacher' ? (
           <FormField label="Spécialité" value={uSpecialty} onChangeText={setUSpecialty} />

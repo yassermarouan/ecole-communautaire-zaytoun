@@ -62,7 +62,7 @@ export const parentService = {
       const { data: links, error } = await supabase
         .from('parent_students')
         .select(
-          'relationship, students!inner(id, student_number, massar_code, full_name, date_of_birth, gender, class_id, academic_level_id, is_archived, created_at, classes(id, name, school_year), academic_levels(id, name, level_number))'
+          'relationship, students!inner(id, student_number, massar_code, internal_code, full_name, date_of_birth, gender, class_id, academic_level_id, original_level_name, original_class_code, original_class_number, is_archived, created_at, classes(id, name, school_year), academic_levels(id, name, level_number))'
         )
         .eq('parent_id', parentId)
         .eq('students.is_archived', false);

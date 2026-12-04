@@ -128,8 +128,16 @@ export function ProfileAccountView({
         </TouchableOpacity>
 
         <Text style={Typography.title}>{profile?.full_name}</Text>
+        {profile?.full_name_fr ? (
+          <Text style={Typography.caption}>{profile.full_name_fr}</Text>
+        ) : null}
         <Text style={Typography.caption}>Identifiant : @{profile?.username}</Text>
-        {profile?.role ? <StatusBadge label={ROLE_LABELS[profile.role]} tone="info" /> : null}
+        <View style={{ flexDirection: 'row', gap: Spacing.xs, flexWrap: 'wrap', justifyContent: 'center' }}>
+          {profile?.role ? <StatusBadge label={ROLE_LABELS[profile.role]} tone="info" /> : null}
+          {profile?.role === 'parent' && profile.parent_type ? (
+            <StatusBadge label={profile.parent_type === 'mother' ? 'Mère' : 'Père'} tone="success" />
+          ) : null}
+        </View>
         <TouchableOpacity onPress={handleChangeAvatar} disabled={uploadingAvatar}>
           <Text style={styles.changePhotoText}>
             {uploadingAvatar ? 'Téléversement en cours...' : 'Modifier ma photo de profil'}
@@ -139,16 +147,35 @@ export function ProfileAccountView({
 
       {profile?.role === 'parent' && childrenStudents && childrenStudents.length > 0 ? (
         <Card style={{ gap: Spacing.sm }}>
-          <Text style={Typography.subtitle}>Enfant suivi</Text>
+          <Text style={Typography.subtitle}>Mes enfants ({childrenStudents.length})</Text>
           <Text style={Typography.caption}>
             Sélectionnez l’enfant affiché dans l’application (vous pouvez aussi le changer depuis le menu latéral).
           </Text>
           <ChildSwitcher />
+          <View style={{ gap: 6, marginTop: 4 }}>
+            {childrenStudents.map((st) => (
+              <View key={st.id} style={styles.childSummaryRow}>
+                <Text style={Typography.label}>{st.full_name}</Text>
+                <Text style={Typography.caption}>
+                  {st.academic_levels?.name ?? st.original_level_name ?? 'Niveau non défini'} •{' '}
+                  {st.classes?.name ?? 'Sans classe'}
+                  {st.original_class_code ? ` (${st.original_class_code})` : ''}
+                </Text>
+              </View>
+            ))}
+          </View>
         </Card>
       ) : null}
 
       <Card style={{ gap: Spacing.sm }}>
         <Text style={Typography.subtitle}>Informations personnelles</Text>
+        {profile?.cin || profile?.address || profile?.occupation ? (
+          <View style={{ gap: 4, marginBottom: Spacing.xs }}>
+            {profile?.cin ? <Text style={Typography.caption}>CIN : {profile.cin}</Text> : null}
+            {profile?.occupation ? <Text style={Typography.caption}>Profession : {profile.occupation}</Text> : null}
+            {profile?.address ? <Text style={Typography.caption}>Adresse : {profile.address}</Text> : null}
+          </View>
+        ) : null}
         <FormField
           label="Numéro de téléphone"
           value={phone}
@@ -262,6 +289,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Colors.primary,
     marginTop: 4,
+  },
+  childSummaryRow: {
+    padding: Spacing.sm,
+    borderRadius: Radius.sm,
+    backgroundColor: Colors.surfaceWarm,
+    gap: 2,
   },
   massarCard: {
     backgroundColor: Colors.accentLight,

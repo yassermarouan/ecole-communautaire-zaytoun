@@ -18,10 +18,12 @@ import { Card, FormField, PrimaryButton } from '../src/components/UI';
 
 export default function ChangePasswordScreen() {
   const router = useRouter();
-  const { changePassword } = useAuth();
+  const { profile, changePassword, signOut } = useAuth();
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
+
+  const isForced = Boolean(profile?.must_change_password);
 
   const handleSave = async () => {
     if (newPassword.length < 8) {
@@ -36,7 +38,18 @@ export default function ChangePasswordScreen() {
       setLoading(true);
       await changePassword(newPassword);
       Alert.alert('Succès', 'Votre mot de passe a été modifié avec succès.', [
-        { text: 'OK', onPress: () => router.back() },
+        {
+          text: 'OK',
+          onPress: () => {
+            if (isForced) {
+              if (profile?.role === 'admin') router.replace('/(admin)');
+              else if (profile?.role === 'teacher') router.replace('/(teacher)');
+              else router.replace('/(parent)');
+            } else {
+              router.back();
+            }
+          },
+        },
       ]);
     } catch (err) {
       Alert.alert('Erreur', err instanceof Error ? err.message : 'Échec de la mise à jour.');
@@ -48,9 +61,13 @@ export default function ChangePasswordScreen() {
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()}>
-          <Ionicons name="arrow-back" size={22} color={Colors.text} />
-        </TouchableOpacity>
+        {isForced ? (
+          <View style={{ width: 22 }} />
+        ) : (
+          <TouchableOpacity onPress={() => router.back()}>
+            <Ionicons name="arrow-back" size={22} color={Colors.text} />
+          </TouchableOpacity>
+        )}
         <Text style={styles.title}>Changer le mot de passe</Text>
         <View style={{ width: 22 }} />
       </View>
@@ -62,6 +79,16 @@ export default function ChangePasswordScreen() {
       >
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Card>
+          {isForced ? (
+            <View style={{ marginBottom: Spacing.md, padding: Spacing.sm, backgroundColor: Colors.warningBg, borderRadius: 8 }}>
+              <Text style={[Typography.label, { color: Colors.warning }]}>
+                Première connexion requise
+              </Text>
+              <Text style={Typography.caption}>
+                Pour votre sécurité, veuillez remplacer votre mot de passe initial par un nouveau mot de passe personnel.
+              </Text>
+            </View>
+          ) : null}
           <Text style={[Typography.caption, { marginBottom: Spacing.lg }]}>
             Choisissez un mot de passe d’au moins 8 caractères pour sécuriser votre compte.
           </Text>
@@ -85,6 +112,11 @@ export default function ChangePasswordScreen() {
           />
 
           <PrimaryButton title="Enregistrer" onPress={handleSave} loading={loading} icon="key-outline" />
+          {isForced ? (
+            <View style={{ marginTop: Spacing.sm }}>
+              <PrimaryButton title="Se déconnecter" variant="outline" onPress={signOut} />
+            </View>
+          ) : null}
         </Card>
         </ScrollView>
       </KeyboardAvoidingView>

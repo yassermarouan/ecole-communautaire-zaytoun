@@ -15,3 +15,5 @@ web-build/
 .DS_Store
 android/
 ios/
+*.xlsx
+supabase/.temp/
