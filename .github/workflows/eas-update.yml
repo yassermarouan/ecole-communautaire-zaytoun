@@ -80,6 +80,15 @@ jobs:
         run: |
           npx eas-cli update --channel production --environment production --auto --non-interactive
 
+      - name: Publish OTA Update to preview channel for older APKs
+        if: |
+          (github.event_name == 'workflow_dispatch' && inputs.mode == 'ota') ||
+          (steps.changes.outputs.mobile_changed == 'true' && steps.changes.outputs.native_changed == 'false' && (github.event_name != 'workflow_dispatch' || inputs.mode == 'auto'))
+        continue-on-error: true
+        working-directory: mobile
+        run: |
+          npx eas-cli update --channel preview --environment production --auto --non-interactive
+
       - name: Trigger Android EAS build when native code/deps changed
         if: |
           (github.event_name == 'workflow_dispatch' && inputs.mode == 'build') ||

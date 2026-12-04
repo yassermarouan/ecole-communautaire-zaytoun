@@ -43,6 +43,15 @@ import {
 
 type TabKey = 'students' | 'parents' | 'teachers' | 'admins' | 'resets';
 
+function DeleteActionChip({ onPress }: { onPress: () => void }) {
+  return (
+    <TouchableOpacity style={[styles.actionChip, styles.dangerChip]} onPress={onPress}>
+      <Ionicons name="trash-outline" size={14} color={Colors.danger} />
+      <Text style={styles.dangerChipText}>Supprimer</Text>
+    </TouchableOpacity>
+  );
+}
+
 export default function AdminUsersScreen() {
   const router = useRouter();
   const { profile: currentProfile } = useAuth();
@@ -711,12 +720,7 @@ export default function AdminUsersScreen() {
                     >
                       <Text style={styles.actionChipText}>{st.is_archived ? 'Restaurer' : 'Archiver'}</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.actionChip, styles.dangerChip]}
-                      onPress={() => handleDeleteStudent(st)}
-                    >
-                      <Text style={styles.dangerChipText}>Supprimer</Text>
-                    </TouchableOpacity>
+                    <DeleteActionChip onPress={() => handleDeleteStudent(st)} />
                   </View>
                 </Card>
               );
@@ -864,17 +868,14 @@ export default function AdminUsersScreen() {
                         {p.is_active ? 'Désactiver' : 'Activer'}
                       </Text>
                     </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.actionChip, styles.dangerChip]}
+                    <DeleteActionChip
                       onPress={() =>
                         handleDeleteUser(
                           p,
                           'Ses enfants resteront enregistrés mais ne seront plus liés à ce compte.'
                         )
                       }
-                    >
-                      <Text style={styles.dangerChipText}>Supprimer</Text>
-                    </TouchableOpacity>
+                    />
                   </View>
                 </Card>
               );
@@ -959,17 +960,14 @@ export default function AdminUsersScreen() {
                         {p.is_active ? 'Désactiver' : 'Activer'}
                       </Text>
                     </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.actionChip, styles.dangerChip]}
+                    <DeleteActionChip
                       onPress={() =>
                         handleDeleteUser(
                           p,
                           'Ses affectations et contenus pédagogiques associés seront supprimés.'
                         )
                       }
-                    >
-                      <Text style={styles.dangerChipText}>Supprimer</Text>
-                    </TouchableOpacity>
+                    />
                   </View>
                 </Card>
               );
@@ -1027,14 +1025,11 @@ export default function AdminUsersScreen() {
                     </Text>
                   </TouchableOpacity>
                   {a.id !== currentProfile?.id ? (
-                    <TouchableOpacity
-                      style={[styles.actionChip, styles.dangerChip]}
+                    <DeleteActionChip
                       onPress={() =>
                         handleDeleteUser(a, 'Ce compte administrateur sera supprimé définitivement.')
                       }
-                    >
-                      <Text style={styles.dangerChipText}>Supprimer</Text>
-                    </TouchableOpacity>
+                    />
                   ) : null}
                 </View>
               </Card>
@@ -1360,7 +1355,7 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.primaryLight,
   },
   actionChipText: { fontSize: 12, fontWeight: '700', color: Colors.primary },
-  dangerChip: { backgroundColor: Colors.dangerBg },
+  dangerChip: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: Colors.dangerBg },
   dangerChipText: { fontSize: 12, fontWeight: '700', color: Colors.danger },
   modalFooter: { flexDirection: 'row', justifyContent: 'flex-end', gap: Spacing.sm, marginTop: Spacing.md },
 });
