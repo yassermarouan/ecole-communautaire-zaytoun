@@ -195,6 +195,15 @@ export const adminService = {
     return res;
   },
 
+  async deleteUser(userId: string) {
+    const res = await callAdminUsersFunction({
+      action: 'delete_user',
+      user_id: userId,
+    });
+    invalidateCachePrefix('admin:');
+    return res;
+  },
+
   async getPasswordResetRequests(): Promise<PasswordResetRequest[]> {
     const { data, error } = await supabase
       .from('password_reset_requests')
@@ -345,6 +354,13 @@ export const adminService = {
       .from('students')
       .update({ is_archived: archived })
       .eq('id', studentId);
+    if (error) throw new Error(error.message);
+    invalidateCacheKey(CACHE_KEYS.adminClassCounts);
+    invalidateCacheKey(CACHE_KEYS.adminDashboardStats);
+  },
+
+  async deleteStudent(studentId: string) {
+    const { error } = await supabase.from('students').delete().eq('id', studentId);
     if (error) throw new Error(error.message);
     invalidateCacheKey(CACHE_KEYS.adminClassCounts);
     invalidateCacheKey(CACHE_KEYS.adminDashboardStats);

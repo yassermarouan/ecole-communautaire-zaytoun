@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import { useAuth } from '../../src/lib/auth';
 import { adminService } from '../../src/services/adminService';
 import { useAsyncLoad } from '../../src/lib/useAsyncLoad';
 import { usePaginatedList } from '../../src/lib/usePaginatedList';
@@ -44,6 +45,7 @@ type TabKey = 'students' | 'parents' | 'teachers' | 'admins' | 'resets';
 
 export default function AdminUsersScreen() {
   const router = useRouter();
+  const { profile: currentProfile } = useAuth();
   const [tab, setTab] = useState<TabKey>('students');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -443,6 +445,56 @@ export default function AdminUsersScreen() {
     }
   };
 
+  const handleDeleteUser = (prof: Profile, detailMessage: string) => {
+    Alert.alert(
+      'Supprimer le compte ?',
+      `Supprimer définitivement ${prof.full_name} (${prof.username}) ? ${detailMessage}`,
+      [
+        { text: 'Annuler', style: 'cancel' },
+        {
+          text: 'Supprimer',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              setSaving(true);
+              await adminService.deleteUser(prof.id);
+              await Promise.all([refreshActiveTab(), refreshPendingResetsCount()]);
+            } catch (err) {
+              Alert.alert('Erreur', err instanceof Error ? err.message : 'Suppression impossible.');
+            } finally {
+              setSaving(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleDeleteStudent = (st: Student) => {
+    Alert.alert(
+      'Supprimer l’élève ?',
+      `Supprimer définitivement ${st.full_name} (N° ${st.student_number}) ainsi que ses notes, présences et liens parents ? Cette action est irréversible.`,
+      [
+        { text: 'Annuler', style: 'cancel' },
+        {
+          text: 'Supprimer',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              setSaving(true);
+              await adminService.deleteStudent(st.id);
+              await refreshActiveTab();
+            } catch (err) {
+              Alert.alert('Erreur', err instanceof Error ? err.message : 'Suppression impossible.');
+            } finally {
+              setSaving(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const handleCreateLink = async () => {
     if (!linkParentId || !linkStudentId) {
       Alert.alert('Champs requis', 'Sélectionnez un parent et un élève.');
@@ -659,6 +711,12 @@ export default function AdminUsersScreen() {
                     >
                       <Text style={styles.actionChipText}>{st.is_archived ? 'Restaurer' : 'Archiver'}</Text>
                     </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.actionChip, styles.dangerChip]}
+                      onPress={() => handleDeleteStudent(st)}
+                    >
+                      <Text style={styles.dangerChipText}>Supprimer</Text>
+                    </TouchableOpacity>
                   </View>
                 </Card>
               );
@@ -806,6 +864,17 @@ export default function AdminUsersScreen() {
                         {p.is_active ? 'Désactiver' : 'Activer'}
                       </Text>
                     </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.actionChip, styles.dangerChip]}
+                      onPress={() =>
+                        handleDeleteUser(
+                          p,
+                          'Ses enfants resteront enregistrés mais ne seront plus liés à ce compte.'
+                        )
+                      }
+                    >
+                      <Text style={styles.dangerChipText}>Supprimer</Text>
+                    </TouchableOpacity>
                   </View>
                 </Card>
               );
@@ -890,6 +959,17 @@ export default function AdminUsersScreen() {
                         {p.is_active ? 'Désactiver' : 'Activer'}
                       </Text>
                     </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.actionChip, styles.dangerChip]}
+                      onPress={() =>
+                        handleDeleteUser(
+                          p,
+                          'Ses affectations et contenus pédagogiques associés seront supprimés.'
+                        )
+                      }
+                    >
+                      <Text style={styles.dangerChipText}>Supprimer</Text>
+                    </TouchableOpacity>
                   </View>
                 </Card>
               );
@@ -946,6 +1026,16 @@ export default function AdminUsersScreen() {
                       {a.is_active ? 'Désactiver' : 'Activer'}
                     </Text>
                   </TouchableOpacity>
+                  {a.id !== currentProfile?.id ? (
+                    <TouchableOpacity
+                      style={[styles.actionChip, styles.dangerChip]}
+                      onPress={() =>
+                        handleDeleteUser(a, 'Ce compte administrateur sera supprimé définitivement.')
+                      }
+                    >
+                      <Text style={styles.dangerChipText}>Supprimer</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
               </Card>
             )}
@@ -1270,5 +1360,7 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.primaryLight,
   },
   actionChipText: { fontSize: 12, fontWeight: '700', color: Colors.primary },
+  dangerChip: { backgroundColor: Colors.dangerBg },
+  dangerChipText: { fontSize: 12, fontWeight: '700', color: Colors.danger },
   modalFooter: { flexDirection: 'row', justifyContent: 'flex-end', gap: Spacing.sm, marginTop: Spacing.md },
 });

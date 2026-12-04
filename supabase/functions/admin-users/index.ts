@@ -275,6 +275,34 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ success: true, is_active: isActive });
     }
 
+    if (action === 'delete_user') {
+      const userId = String(payload.user_id ?? '').trim();
+
+      if (!userId) {
+        return jsonResponse({ error: 'Identifiant utilisateur requis.' }, 400);
+      }
+      if (userId === callerAuth.user.id) {
+        return jsonResponse({ error: 'Vous ne pouvez pas supprimer votre propre compte administrateur.' }, 400);
+      }
+
+      // Preserve announcements/events authored by an admin being deleted (ON DELETE RESTRICT)
+      await adminClient
+        .from('announcements')
+        .update({ created_by: callerAuth.user.id })
+        .eq('created_by', userId);
+      await adminClient
+        .from('school_events')
+        .update({ created_by: callerAuth.user.id })
+        .eq('created_by', userId);
+
+      const { error: deleteErr } = await adminClient.auth.admin.deleteUser(userId);
+      if (deleteErr) {
+        return jsonResponse({ error: deleteErr.message || 'Impossible de supprimer ce compte.' }, 400);
+      }
+
+      return jsonResponse({ success: true });
+    }
+
     return jsonResponse({ error: 'Action inconnue.' }, 400);
   } catch {
     return jsonResponse({ error: 'Erreur serveur.' }, 500);
